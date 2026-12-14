@@ -40,6 +40,14 @@ with tempfile.TemporaryDirectory(prefix='clipper-native-test-') as folder:
     index.write_text(json.dumps([dict(id='pattern',fileName=src.name,title='Benchmark',durationSec=22,sizeBytes=src.stat().st_size,createdAt='2026-12-14T00:00:00Z')]))
     app=subprocess.Popen([str(exe),'--bench'],env=dict(os.environ,CLIPPER_TEST_DATA=str(d)),creationflags=0x08000000)
     try:
+        if '--play-only' in sys.argv:
+            stage('play')
+            time.sleep(1.4)
+            sample('play-only',16)
+            stage('exit')
+            print('Presented, skipped, position', (d/'frames').read_text(),flush=True)
+            app.wait(8)
+            sys.exit(0)
         stage('idle')
         if extended:
             stage('two')

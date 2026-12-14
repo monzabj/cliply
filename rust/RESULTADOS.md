@@ -29,6 +29,25 @@ Las parejas de valores muestran **2.2.0 → 2.3.0-beta.1**. CPU es el porcentaje
 - Como referencia independiente, en una sesión ya abierta de la 2.2.0 con dos monitores y los auxiliares de audio e inputs, se midieron durante 35 s 3,44 % de CPU, 1.071 MiB privados, 381 MiB de VRAM y 14 procesos. Esta carga es distinta de las filas de arriba.
 - Tamaño local descomprimido aproximado de 451 MiB en la clásica y 86 MiB en la beta con FFmpeg. El ejecutable Rust solo ocupa 6,9 MiB.
 
+## Seguimiento del visor en 2.4.0-beta.1
+
+Dos ejecuciones de 16 segundos del binario local de [d2b8392](https://github.com/monzabj/cliply/commit/d2b839294133c3cf4f272156c3fbfc3bc85de2f0), con MP4 sintético H.264 a 1920×1080, 60 fps, 12 Mbps, ventana oculta, sin audio ni mapa. Para repetir esta prueba sin capturar el escritorio, ejecutá `python -B rust/compare.py --play-only` con psutil instalado.
+
+| Ejecución | CPU total | Privada (MiB) | Residente (MiB) | VRAM (MiB) | Renderizados | Descartados |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 1,360 % | 195,9 | 172,4 | 72,8 | 1012 | 5 |
+| 2 | 1,165 % | 189,0 | 169,1 | 72,8 | 1009 | 6 |
+
+La CPU fue menor que en la primera beta Rust y mayor que en 2.2.0. El resultado no permite concluir una mejora frente a 2.3.0 ni extrapolar a reproducción visible con inputs.
+
+Con Pillow instalado, `python -B rust/check_viewer.py` verifica el contorno de un video sintético en el visor compuesto. Pasaron las seis combinaciones. Esta prueba usa el compositor para incluir los píxeles del video en la imagen de prueba. La superficie nativa de reproducción directa se mide por separado.
+
+| Video | Imagen en ventana de 1210×760 | Imagen en ventana de 720×480 |
+|---|---:|---:|
+| 1920×1080 | 748×421 | 352×198 |
+| 1920×800 | 1010×421 | 476×198 |
+| 720×1280 | 236×421 | 112×198 |
+
 ## Verificaciones funcionales
 
 - Tras detener únicamente el codificador del perfil de prueba, la beta volvió a acumular al menos medio segundo de video en 1,67 s. Se guardó y decodificó sin errores un clip posterior de 4,87 s. El contenido anterior al corte se pierde.
