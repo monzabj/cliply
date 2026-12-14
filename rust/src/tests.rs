@@ -104,3 +104,145 @@ fn decode_seek() -> Result<()> {
     assert_eq!(data.len(), 320 * 180 * 3 / 2);
     Ok(())
 }
+#[test]
+fn isolated_audio_and_mute_survive_an_edit() -> Result<()> {
+    let work = tempfile::tempdir()?;
+    let dir = work.path();
+    let src = dir.join("audio.mp4");
+    pattern(&src)?;
+    // Distinct stereo PCM fixtures. The test does not open real endpoints.
+    for (name, hz) in [("mic", 220), ("app-900001", 440), ("app-900002", 880)] {
+        ff_run(
+            ff().args([
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("sine=frequency={hz}:duration=2"),
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-f",
+                "s16le",
+            ])
+            .arg(dir.join(format!("{name}.pcm"))),
+        )?;
+    }
+    let mut row = media(&src, 2., &json!({}))?;
+    audio::save(dir, &src, 2., &mut row)?;
+    assert_eq!(items(&row["audioApps"]).len(), 2);
+    let sidecars = medialist(dir, &row)?;
+    assert_eq!(sidecars.len(), 4);
+    let original = sidecars
+        .iter()
+        .map(fs::read)
+        .collect::<std::io::Result<Vec<_>>>()?;
+    row["mix"] = json!({"game":1,"micMuted":true,"apps":{"app-900002":{"muted":true}}});
+    let map = inputs::Map::new(dir, &row);
+    commit(dir, &row, false)?;
+    player::edit(dir, row, map, 0., 1.5, "save")?;
+    let pcm = ff()
+        .arg("-i")
+        .arg(&src)
+        .args([
+            "-map", "0:a:0", "-ar", "48000", "-ac", "1", "-f", "s16le", "pipe:1",
+        ])
+        .output()?;
+    assert!(pcm.status.success());
+    let amplitude = |hz: f64| {
+        let mut re = 0.;
+        let mut im = 0.;
+        for (i, v) in pcm.stdout.as_chunks::<2>().0.iter().enumerate() {
+            let phase = std::f64::consts::TAU * hz * i as f64 / 48000.;
+            let s = i16::from_le_bytes(*v) as f64;
+            re += s * phase.cos();
+            im += s * phase.sin();
+        }
+        re.hypot(im)
+    };
+    assert!(amplitude(440.) > 100. * amplitude(880.));
+    assert!(amplitude(440.) > 100. * amplitude(220.));
+    for (path, old) in sidecars.iter().zip(&original).skip(1) {
+        assert_eq!(&fs::read(path)?, old)
+    }
+    let row = list(dir)?.remove(0);
+    let map = inputs::Map::new(dir, &row);
+    player::edit(dir, row, map, 0., 2., "restore")?;
+    assert_eq!(fs::read(&src)?, original[0]);
+    Ok(())
+}
+#[test]
+#[ignore = "requires CLIPPER_TEST_DATA with a copy of both indexes"]
+fn read_existing_indexes() -> Result<()> {
+    let dir =
+        PathBuf::from(std::env::var_os("CLIPPER_TEST_DATA").context("Falta el perfil de prueba")?);
+    let rows = list(&dir)?;
+    let videos = rows.iter().filter(|r| r["kind"] != "shot").count();
+    let mut paths = 0;
+    for row in &rows {
+        paths += medialist(&dir, row)?.len();
+    }
+    println!(
+        "{} videos, {} imágenes, {} archivos referenciados",
+        videos,
+        rows.len() - videos,
+        paths
+    );
+    Ok(())
+}
+#[test]
+#[ignore = "requires a live display and NVENC, captures only to a temporary folder"]
+fn continuous_and_clip() -> Result<()> {
+    ensure!(
+        std::env::var_os("CLIPPER_TEST_DATA").is_some(),
+        "Set a test profile first"
+    );
+    let work = tempfile::tempdir()?;
+    let base = work.path();
+    let separate = base.join("recordings");
+    let source = capture::screens()
+        .into_iter()
+        .find(|s| s["idx"] == 0)
+        .context("No display")?;
+    let config = json!({"fps":60,"videoBitrateMbps":12});
+    let ring = capture::Feed::spawn(&source, &config, 10, 0, false)?;
+    let recording = capture::Feed::spawn(&source, &config, 10, 0, true)?;
+    thread::sleep(Duration::from_secs(4));
+    let at = recording.seconds();
+    assert!(at > 1.);
+    let (tx, rx) = bounded(1);
+    ring.clip(
+        2.,
+        base.to_owned(),
+        Default::default(),
+        Default::default(),
+        tx,
+    )?;
+    let result = rx.recv_timeout(Duration::from_secs(10))?;
+    ensure!(result.starts_with("Clip guardado"), "{}", result);
+    thread::sleep(Duration::from_secs(2));
+    ensure!(recording.seconds() > at + 1., "Recording interrupted");
+    recording.stop(
+        base.to_owned(),
+        separate.clone(),
+        "Sesión ñ".to_owned(),
+        vec![json!({"id":"test","label":"Test","timeSec":at})],
+    )?;
+    let all = list(base)?;
+    assert_eq!(all.len(), 2);
+    let long = all.iter().find(|r| r["recording"] == true).unwrap();
+    assert_eq!(file(base, long, "fileName")?, separate.join("Sesión ñ.mp4"));
+    assert_eq!(
+        read(&file(base, long, "markerFile")?)?["markers"][0]["timeSec"],
+        json!(at)
+    );
+    for r in all {
+        let path = file(base, &r, "fileName")?;
+        ff_run(
+            ff().args(["-xerror", "-i"])
+                .arg(path)
+                .args(["-f", "null", "-"]),
+        )?;
+    }
+    Ok(())
+}
