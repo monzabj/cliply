@@ -26,10 +26,37 @@ pub fn theme(ctx: &egui::Context) {
         s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0f32, LINE);
         s.visuals.widgets.inactive.weak_bg_fill = C::from_rgb(24, 25, 28);
         s.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0f32, C::from_rgb(47, 49, 52));
-        s.visuals.widgets.inactive.corner_radius = 6.into();
+        for style in [
+            &mut s.visuals.widgets.inactive,
+            &mut s.visuals.widgets.hovered,
+            &mut s.visuals.widgets.active,
+            &mut s.visuals.widgets.open,
+            &mut s.visuals.widgets.noninteractive,
+        ] {
+            style.corner_radius = 8.into();
+            style.expansion = 0.;
+        }
+        s.visuals.widgets.hovered.weak_bg_fill = C::from_rgb(43, 46, 51);
+        s.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0f32, C::from_rgb(67, 71, 77));
+        s.visuals.widgets.active.weak_bg_fill = C::from_rgb(54, 55, 59);
+        s.visuals.widgets.active.fg_stroke.color = C::from_rgb(248, 249, 251);
+        s.visuals.extreme_bg_color = C::from_rgb(20, 22, 25);
+        s.visuals.window_corner_radius = 12.into();
+        s.visuals.menu_corner_radius = 10.into();
+        s.visuals.window_fill = C::from_rgb(25, 27, 30);
+        s.visuals.window_stroke = Stroke::new(1.0f32, C::from_rgb(54, 57, 61));
+        s.spacing.menu_margin = Margin::same(7);
+        s.spacing.scroll.bar_width = 7.;
+        s.spacing.scroll.floating = false;
+        s.spacing.scroll.bar_inner_margin = 5.;
+        s.spacing.scroll.bar_outer_margin = 1.;
+        s.text_styles
+            .insert(egui::TextStyle::Body, FontId::proportional(14.));
+        s.text_styles
+            .insert(egui::TextStyle::Button, FontId::proportional(13.));
         s.visuals.selection.bg_fill = C::from_rgb(36, 38, 41);
         s.visuals.slider_trailing_fill = true;
-        s.spacing.interact_size.y = 26.;
+        s.spacing.interact_size.y = 28.;
         s.spacing.button_padding = vec2(9., 4.);
         s.spacing.item_spacing = vec2(8., 6.);
     });
@@ -72,7 +99,7 @@ impl App {
                         ui,
                         x + 57.,
                         y + 42.,
-                        tr("ESCRITORIO", "DESKTOP"),
+                        concat!("v", env!("CARGO_PKG_VERSION")),
                         10.,
                         MUTED,
                     );
@@ -122,7 +149,14 @@ impl App {
                         );
                     }
                     let color = if selected { C::WHITE } else { MUTED };
-                    label(ui, x + 20., mid, icon, 17., color);
+                    label(
+                        ui,
+                        x + 20.,
+                        mid,
+                        icon,
+                        17.,
+                        if selected { GOLD } else { color },
+                    );
                     if !small {
                         label(ui, x + 49., mid, name, 14., color);
                         if i == 0 {
@@ -165,11 +199,21 @@ impl App {
                             pos2(x + 13., r.bottom() - 44.),
                             vec2(if small { 32. } else { 142. }, 30.),
                         ),
-                        Button::new(RichText::new(key).size(12.)).fill(C::from_rgb(34, 36, 45)),
+                        Button::new(RichText::new(key).size(12.).color(if enabled {
+                            MINT
+                        } else {
+                            MUTED
+                        }))
+                        .fill(if enabled {
+                            C::from_rgb(20, 37, 32)
+                        } else {
+                            C::from_rgb(30, 32, 36)
+                        }),
                     )
                     .clicked()
                 {
                     self.tab = 2;
+                    self.jump_inputs = true;
                     self.mics = audio::microphones()
                 }
             });
@@ -292,7 +336,14 @@ impl App {
                             tr("Últimos", "Last"),
                             key.map(|k| txt(k, "accelerator")).unwrap_or("")
                         );
-                        if ui.add_sized([145., 31.], Button::new(label)).clicked() {
+                        if ui
+                            .add_sized(
+                                [145., 31.],
+                                Button::new(RichText::new(label).color(C::BLACK).strong())
+                                    .fill(GOLD),
+                            )
+                            .clicked()
+                        {
                             self.quick()
                         }
                         if let Some((length, t)) = self

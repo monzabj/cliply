@@ -35,6 +35,11 @@ New-Item -ItemType Directory -Path "$library/.originals" | Out-Null
 Copy-Item "$library/video.mp4" "$library/.originals/clip1.mp4"
 $paths+=@("$dataDir/rust-settings.json","$library/video.inputs.json","$library/.originals/clip1.mp4")
 $before=(Get-FileHash -LiteralPath $paths).Hash -join ','
+$native = 'Clipper-Setup-2.4.0.exe'
+gh release download v2.4.0 -p $native -D $env:RUNNER_TEMP
+if ($LASTEXITCODE -or (Get-FileHash "$env:RUNNER_TEMP/$native").Hash -ne 'c3359a585d1763ce37993697121731f28c78e27390bc20c66e666262ea0591db') { throw 'Invalid native 2.4 installer' }
+Install-ClipperBuild "$env:RUNNER_TEMP/$native"
+if ($before -ne ((Get-FileHash -LiteralPath $paths).Hash -join ',')) { throw '2.4 changed library or settings' }
 Install-ClipperBuild "dist/Clipper-Setup-$version.exe"
 if ($before -ne ((Get-FileHash -LiteralPath $paths).Hash -join ',')) { throw 'Changed library or settings' }
 foreach ($bin in 'Clipper.exe','ffmpeg.exe') {

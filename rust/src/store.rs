@@ -19,6 +19,42 @@ pub fn profile() -> PathBuf {
     }
     PathBuf::from(std::env::var_os("APPDATA").unwrap()).join("Clipper")
 }
+fn input_default(base: &Path, value: &mut J) {
+    if !value["rustInputs"].is_boolean() {
+        let legacy = base.join("input-settings.json");
+        value["rustInputs"] = json!(if legacy.exists() {
+            read(&legacy)
+                .ok()
+                .and_then(|j| j["enabled"].as_bool())
+                .unwrap_or(false)
+        } else {
+            true
+        });
+    }
+}
+#[cfg(test)]
+#[test]
+fn input_defaults_respect_both_settings_formats() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = json!({});
+    input_default(dir.path(), &mut settings);
+    assert_eq!(settings["rustInputs"], true);
+    atomic(
+        &dir.path().join("input-settings.json"),
+        &json!({"enabled":false}),
+    )
+    .unwrap();
+    let mut legacy = json!({});
+    input_default(dir.path(), &mut legacy);
+    assert_eq!(legacy["rustInputs"], false);
+    atomic(
+        &dir.path().join("input-settings.json"),
+        &json!({"enabled":true}),
+    )
+    .unwrap();
+    input_default(dir.path(), &mut legacy);
+    assert_eq!(legacy["rustInputs"], false);
+}
 pub fn cfg() -> Result<J> {
     let base = profile();
     let mut value = json!({});
@@ -29,6 +65,7 @@ pub fn cfg() -> Result<J> {
         }
     }
     ensure!(value.is_object(), "Configuración dañada");
+    input_default(&base, &mut value);
     if !value["clipsDir"].is_string() {
         value["clipsDir"] = json!(if std::env::var_os("CLIPPER_TEST_DATA").is_some() {
             base.join("clips")
@@ -36,7 +73,7 @@ pub fn cfg() -> Result<J> {
             PathBuf::from(std::env::var_os("USERPROFILE").unwrap()).join("Videos/Clipper")
         });
     }
-    for (k,v) in json!({"captureSystemAudio":true,"captureAppAudio":true,"captureMic":true,"fps":60,"videoBitrateMbps":12,"sessions":[],"hotkeys":[],"language":"es","soundCue":true,"screenshotCopy":true,"hoverPlayback":true,"previewSound":true,"diskLimitGB":0}).as_object().unwrap(){if value[k].is_null(){value[k]=v.clone()}}
+    for (k,v) in json!({"captureSystemAudio":true,"captureAppAudio":true,"captureMic":true,"fps":60,"videoBitrateMbps":12,"sessions":[],"hotkeys":[],"language":"es","soundCue":true,"screenshotSound":true,"screenshotCopy":true,"hoverPlayback":true,"previewSound":true,"diskLimitGB":0}).as_object().unwrap(){if value[k].is_null(){value[k]=v.clone()}}
     ensure!(
         value["sessions"].is_array() && value["hotkeys"].is_array(),
         "Configuración inválida"
@@ -118,7 +155,13 @@ pub fn list(base: &Path) -> Result<Vec<J>> {
         row["kind"] = json!("shot");
         all.push(row)
     }
-    all.sort_by(|a, b| txt(b, "createdAt").cmp(txt(a, "createdAt")));
+    all.sort_by_cached_key(|r| {
+        std::cmp::Reverse(
+            chrono::DateTime::parse_from_rfc3339(txt(r, "createdAt"))
+                .ok()
+                .map(|t| t.timestamp_millis()),
+        )
+    });
     Ok(all)
 }
 pub fn commit(base: &Path, row: &J, remove: bool) -> Result<()> {

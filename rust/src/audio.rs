@@ -308,52 +308,120 @@ pub fn save(dir: &Path, dst: &Path, dur: f64, row: &mut J) -> Result<()> {
     row["audioBytes"] = json!(bytes);
     Ok(())
 }
-pub fn cue(c: &J, shot: bool) {
-    let level = c["soundCueVolume"].as_f64().unwrap_or(0.5) as f32;
-    let file = PathBuf::from(txt(
-        c,
-        if shot {
-            "screenshotSoundFile"
+
+fn original(shot: bool) -> &'static [u8] {
+    if shot {
+        include_bytes!("../../public/shutter.wav")
+    } else {
+        include_bytes!("../../public/clip-cue.wav")
+    }
+}
+#[derive(Clone)]
+pub struct Cue {
+    shot: bool,
+    level: f32,
+    custom: Arc<std::sync::OnceLock<Vec<i16>>>,
+}
+fn decode_file(path: PathBuf) -> Option<Vec<i16>> {
+    let out = ff()
+        .arg("-i")
+        .arg(path)
+        .args([
+            "-vn", "-t", "5", "-ar", "48000", "-ac", "2", "-f", "s16le", "pipe:1",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return None;
+    }
+    Some(
+        out.stdout
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|x| i16::from_le_bytes(*x))
+            .collect(),
+    )
+}
+impl Cue {
+    pub fn configured(c: &J, shot: bool) -> Option<Self> {
+        if c[if shot { "screenshotSound" } else { "soundCue" }] == false {
+            return None;
+        }
+        let result = Self::prepare(c, shot, false);
+        (result.level > 0.).then_some(result)
+    }
+    fn prepare(c: &J, shot: bool, test: bool) -> Self {
+        let level = c["soundCueVolume"].as_f64().unwrap_or(0.5).clamp(0., 1.) as f32;
+        let name = txt(
+            c,
+            if shot {
+                "screenshotSoundFile"
+            } else {
+                "clipSoundFile"
+            },
+        );
+        let file = if safe(name) {
+            profile().join("sounds").join(name)
         } else {
-            "clipSoundFile"
-        },
-    ));
-    use rodio::{source::SineWave, Source};
-    thread::spawn(move || {
-        if let Ok((_stream, handle)) = rodio::OutputStream::try_default() {
-            if let Ok(sink) = rodio::Sink::try_new(&handle) {
+            PathBuf::from(name)
+        };
+        let cue = Self {
+            shot,
+            level,
+            custom: Arc::default(),
+        };
+        if file.is_absolute() {
+            let ready = cue.clone();
+            thread::spawn(move || {
                 if file.is_file() {
-                    if let Ok(out) = ff()
-                        .arg("-i")
-                        .arg(file)
-                        .args([
-                            "-vn", "-t", "5", "-ar", "48000", "-ac", "2", "-f", "s16le", "pipe:1",
-                        ])
-                        .output()
-                    {
-                        if out.status.success() {
-                            sink.set_volume(level.clamp(0., 1.));
-                            let data = out
-                                .stdout
-                                .as_chunks::<2>()
-                                .0
-                                .iter()
-                                .map(|x| i16::from_le_bytes(*x))
-                                .collect::<Vec<_>>();
-                            sink.append(rodio::buffer::SamplesBuffer::new(2, 48000, data));
-                            sink.sleep_until_end();
-                            return;
-                        }
+                    if let Some(samples) = decode_file(file) {
+                        let _ = ready.custom.set(samples);
                     }
                 }
-                sink.set_volume(level.clamp(0., 1.) * 0.18);
-                sink.append(
-                    SineWave::new(if shot { 740. } else { 520. })
-                        .take_duration(Duration::from_millis(95))
-                        .fade_in(Duration::from_millis(8)),
-                );
-                sink.sleep_until_end();
-            }
+                if test {
+                    ready.play()
+                }
+            });
+        } else if test {
+            cue.play()
         }
-    });
+        cue
+    }
+    pub fn play(&self) {
+        let sound = self.clone();
+        thread::spawn(move || {
+            let Ok((_stream, handle)) = rodio::OutputStream::try_default() else {
+                return;
+            };
+            let Ok(sink) = rodio::Sink::try_new(&handle) else {
+                return;
+            };
+            sink.set_volume(sound.level);
+            if let Some(data) = sound.custom.get() {
+                sink.append(rodio::buffer::SamplesBuffer::new(2, 48000, data.clone()));
+            } else if let Ok(wav) =
+                rodio::Decoder::new_wav(std::io::Cursor::new(original(sound.shot)))
+            {
+                sink.append(wav);
+            }
+            sink.sleep_until_end();
+        });
+    }
+}
+pub fn cue(c: &J, shot: bool) {
+    Cue::prepare(c, shot, true);
+}
+#[test]
+fn original_cues_and_settings() {
+    assert_ne!(original(true), original(false));
+    for shot in [false, true] {
+        let wav = rodio::Decoder::new_wav(std::io::Cursor::new(original(shot))).unwrap();
+        assert!(wav.count() > 1000);
+        assert!(
+            Cue::configured(&json!({"soundCue":false,"screenshotSound":false}), shot).is_none()
+        );
+        assert!(Cue::configured(&json!({"soundCueVolume":0}), shot).is_none());
+        assert!(Cue::configured(&json!({}), shot).is_some());
+    }
 }

@@ -17,6 +17,11 @@ use tray_icon::{
 const GOLD: C = C::from_rgb(255, 181, 0);
 const MINT: C = C::from_rgb(126, 237, 184);
 const SURF: C = C::from_rgb(30, 32, 38);
+fn library_scroll() -> egui::ScrollArea {
+    egui::ScrollArea::vertical()
+        .id_salt("library-body")
+        .auto_shrink([false, false])
+}
 fn action(ui: &mut Ui, t: &str) -> bool {
     ui.add(
         Button::new(RichText::new(t).strong().color(C::BLACK))
@@ -43,6 +48,44 @@ fn check(ui: &mut Ui, label: &str, v: &mut J) {
         *v = json!(val)
     }
 }
+#[cfg(test)]
+#[test]
+fn wheel_scrolls_even_on_empty_right_side() {
+    let ctx = egui::Context::default();
+    let mut offset = 0.;
+    for step in 0..5 {
+        let mut events = vec![egui::Event::PointerMoved(egui::pos2(1450., 220.))];
+        if step == 2 {
+            events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0., -65.),
+                modifiers: Default::default(),
+            });
+        }
+        let _ = ctx.run(
+            egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1600., 860.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let out = library_scroll().show(ui, |ui| {
+                        for _ in 0..30 {
+                            ui.allocate_space(vec2(250., 190.));
+                        }
+                    });
+                    assert!(out.inner_rect.width() > 1500.);
+                    offset = out.state.offset.y;
+                });
+            },
+        );
+    }
+    assert!(offset > 0.);
+}
 fn select(ui: &mut Ui, id: &str, value: &mut J, choices: &[(&str, &str)]) {
     let label = choices
         .iter()
@@ -50,7 +93,7 @@ fn select(ui: &mut Ui, id: &str, value: &mut J, choices: &[(&str, &str)]) {
         .map(|(_, s)| *s)
         .unwrap_or(tr("Elegir", "Select"));
     egui::ComboBox::from_id_salt(id)
-        .width(90.)
+        .width(if id == "language" { 146. } else { 90. })
         .selected_text(label)
         .show_ui(ui, |ui| {
             for (k, v) in choices {
@@ -103,12 +146,15 @@ pub struct App {
     input: Option<inputs::History>,
     manager: GlobalHotKeyManager,
     keys: Vec<(HotKey, J)>,
+    pressed: Receiver<u32>,
+    cues: Arc<std::sync::Mutex<HashMap<u32, audio::Cue>>>,
     failures: Vec<String>,
     _tray: TrayIcon,
     quit: bool,
     hidden: bool,
     game: String,
     game_at: i64,
+    jump_inputs: bool,
     previews: sources::Previews,
     choices: Vec<J>,
     long: Option<Long>,
@@ -183,7 +229,23 @@ impl App {
             .iter()
             .map(|s| Session::new(s, &c))
             .collect();
+        let (press, pressed) = unbounded();
+        let cues = Arc::new(std::sync::Mutex::new(HashMap::<u32, audio::Cue>::new()));
+        let sounds = cues.clone();
+        let wake = ctx.clone();
+        GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+            if event.state != HotKeyState::Pressed {
+                return;
+            }
+            if let Some(sound) = sounds.lock().unwrap().get(&event.id).cloned() {
+                sound.play()
+            }
+            let _ = press.send(event.id);
+            wake.request_repaint();
+        }));
         let mut a = Self {
+            pressed,
+            cues,
             hover: None,
             updater: update::State::start(),
             gpu: Arc::new(unsafe { video::Pipeline::new(cc.gl.as_ref().context("OpenGL")?)? }),
@@ -219,6 +281,7 @@ impl App {
             choices: vec![],
             game: String::new(),
             game_at: 0,
+            jump_inputs: bench && std::env::var_os("CLIPPER_TEST_SETTINGS").is_some(),
             previews: Default::default(),
             long: None,
             dialog: false,
@@ -269,16 +332,30 @@ impl App {
                 keys.push(json!({"action":act,"accelerator":self.cfg[k]}))
             }
         }
+        let clip = audio::Cue::configured(&self.cfg, false);
+        let shot = audio::Cue::configured(&self.cfg, true);
+        let mut sounds = HashMap::new();
         for k in keys {
             let name = txt(&k, "accelerator").replace("CommandOrControl", "Ctrl");
             if let Ok(key) = name.parse::<HotKey>() {
                 if self.manager.register(key).is_ok() {
+                    if !self.bench {
+                        let sound = match txt(&k, "action") {
+                            "clip" => clip.clone(),
+                            "shot" | "shot-copy" => shot.clone(),
+                            _ => None,
+                        };
+                        if let Some(sound) = sound {
+                            sounds.insert(key.id(), sound);
+                        }
+                    }
                     self.keys.push((key, k));
                     continue;
                 }
             }
             self.failures.push(name);
         }
+        *self.cues.lock().unwrap() = sounds;
     }
     fn apply(&mut self) -> Result<()> {
         ensure!(
@@ -316,6 +393,11 @@ impl App {
     fn helpers(&mut self) {
         let live = self.session.iter().any(|s| s.wanted && s.feed.is_some());
         let secs = self.session.iter().map(|s| s.length).max().unwrap_or(30) as i64;
+        if !live || self.cfg["rustInputs"] != true {
+            if let Some(history) = self.input.take() {
+                history.stop()
+            }
+        }
         if live || self.long.is_some() {
             if self.audio.is_none()
                 && (self.cfg["captureSystemAudio"] == true || self.cfg["captureMic"] == true)
@@ -336,6 +418,11 @@ impl App {
             .max_by_key(|k| k["isDefault"] == true)
             .cloned()
             .unwrap_or(json!({"durationSec":30,"action":"clip"}));
+        if !self.bench {
+            if let Some(cue) = audio::Cue::configured(&self.cfg, false) {
+                cue.play()
+            }
+        }
         self.hotkey(&k)
     }
     fn hotkey(&mut self, k: &J) {
@@ -488,12 +575,6 @@ impl App {
             }
         }
         while let Ok(s) = self.rx.try_recv() {
-            if !self.bench
-                && (s.starts_with("Clip guardado") && self.cfg["soundCue"] == true
-                    || s == "Captura lista" && self.cfg["screenshotSound"] != false)
-            {
-                audio::cue(&self.cfg, s == "Captura lista");
-            }
             if s.starts_with("Clip guardado") && self.cfg["pruneEnabled"] == true {
                 let b = self.base.clone();
                 let lim =
@@ -519,11 +600,9 @@ impl App {
             }
             self.notify(s);
         }
-        while let Ok(e) = GlobalHotKeyEvent::receiver().try_recv() {
-            if e.state == HotKeyState::Pressed {
-                if let Some((_, key)) = self.keys.iter().find(|(k, _)| k.id() == e.id).cloned() {
-                    self.hotkey(&key)
-                }
+        while let Ok(id) = self.pressed.try_recv() {
+            if let Some((_, key)) = self.keys.iter().find(|(k, _)| k.id() == id).cloned() {
+                self.hotkey(&key)
             }
         }
         while let Ok(e) = MenuEvent::receiver().try_recv() {
@@ -606,20 +685,24 @@ impl App {
     }
     fn gallery(&mut self, ui: &mut Ui) {
         let mut previewing = false;
+        let toolbar_width = ui.available_width();
         ui.horizontal_wrapped(|ui| {
-ui.heading(RichText::new("Clips").size(19.).strong());
+ui.heading(RichText::new("Clips").size(22.).strong());
  let total=self.rows.iter().map(|r|r["sizeBytes"].as_u64().unwrap_or_default()).sum::<u64>();
- ui.label(RichText::new(format!("{} · {:.1} MB",self.rows.len(),total as f64/1e6)).monospace().size(11.).color(C::from_gray(152)));
- ui.spacing_mut().item_spacing.x=4.;
+ if toolbar_width>1040.{ui.label(RichText::new(if total>=1_000_000_000{format!("{:.1} GB",total as f64/1e9)}else{format!("{:.0} MB",total as f64/1e6)}).monospace().size(11.).color(C::from_gray(152)));}
+ ui.spacing_mut().item_spacing.x=5.;ui.add_space(10.);
  for (i,title) in [tr("Todo","All"),"Clips",tr("Capturas","Screenshots")].iter().enumerate(){
  let n=self.rows.iter().filter(|r|match i{1=>r["kind"]!="shot",2=>r["kind"]=="shot",_=>true}).count();
- if ui.selectable_value(&mut self.filter,i,format!("{title}  {n}")).clicked(){self.selected.clear()}
+ let active=self.filter==i; if ui.add(Button::new(RichText::new(format!("{title}   {n}")).color(if active{GOLD}else{C::from_gray(184)})).fill(if active{C::from_rgb(49,39,19)}else{C::TRANSPARENT}).stroke(egui::Stroke::NONE).corner_radius(14.)).clicked(){self.filter=i;self.selected.clear()}
  }
- ui.add_space(7.);
+ ui.add_space(7.);ui.separator();ui.add_space(4.);
  for(i,title) in [tr("Recientes","Recent"),tr("Juego","Game"),tr("Tamaño","Size")].iter().enumerate(){ui.selectable_value(&mut self.sort,i,*title);}
- ui.add_space(5.);
+ let remaining=ui.available_size_before_wrap().x;
+ let search_width=if remaining<432.&&remaining>359.{130.}else{195.};
+ let tools=search_width+232.;
+ if remaining>tools{ui.add_space(remaining-tools)}else{ui.end_row();}
  if ui.button(if self.cfg["previewSound"]==true{"\u{e767}"}else{"\u{e74f}"}).on_hover_text(tr("Sonido de vista previa","Preview sound")).clicked(){self.cfg["previewSound"]=json!(self.cfg["previewSound"]!=true);}
- ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(tr("Buscar juego, ventana","Search game or window")).desired_width((ui.available_width()-169.).clamp(120.,190.)));
+ ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(tr("Buscar juego, ventana","Search game or window")).desired_width(search_width).margin(egui::Margin::symmetric(10,5)));
  ui.menu_button("\u{e712}",|ui|{
  let all=tr("Todos los juegos y pantallas","All games and displays");
  let label=self.source_filter.as_ref().map(|(_,n)|n.clone()).unwrap_or_else(||all.to_string());
@@ -762,9 +845,7 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                 }
             });
         }
-        let cols = ((ui.available_width() / 273.) as usize).max(1);
-        let width = (ui.available_width() - 12. * cols as f32) / cols as f32;
-        let h = width * 0.5625 + 62.;
+
         let group = |r: &J| match self.sort {
             1 => txt(&r["source"], "app").to_string(),
             2 => tr("Tamaño", "Size").to_string(),
@@ -780,8 +861,13 @@ ui.heading(RichText::new("Clips").size(19.).strong());
         }
         let mut requested = None;
         let today = chrono::Local::now().date_naive();
-        ui.add_space(6.);
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.add_space(9.);
+        library_scroll().show(ui, |ui| {
+            let grid = (ui.available_width() - 6.).max(1.);
+            ui.set_min_width(grid);
+            let cols = (((grid + 16.) / 278.) as usize).max(1);
+            let width = ((grid + 16.) / cols as f32 - 16.).floor();
+            let h = width * 0.5625 + 64.;
             let mut start = 0;
             while start < rows.len() {
                 let key = group(rows[start]);
@@ -799,8 +885,25 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                     &key
                 };
                 ui.horizontal(|ui| {
-                    ui.strong(title);
-                    ui.weak((end - start).to_string());
+                    let date = chrono::NaiveDate::parse_from_str(title, "%Y-%m-%d")
+                        .ok()
+                        .filter(|_| self.sort == 0)
+                        .map(|d| d.format("%d/%m/%Y").to_string());
+                    ui.label(
+                        RichText::new(date.as_deref().unwrap_or(title))
+                            .size(15.)
+                            .strong(),
+                    );
+                    ui.label(
+                        RichText::new((end - start).to_string())
+                            .size(12.)
+                            .color(C::from_gray(145)),
+                    );
+                    let (line, _) = ui.allocate_exact_size(
+                        vec2(ui.available_width().max(0.), 1.),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(line, 0., C::from_rgb(35, 37, 41));
                 });
                 for slice in rows[start..end].chunks(cols) {
                     if !ui.is_rect_visible(egui::Rect::from_min_size(
@@ -811,7 +914,7 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                         continue;
                     }
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 15.;
+                        ui.spacing_mut().item_spacing.x = 16.;
                         for r in slice {
                             let id = txt(r, "id").to_owned();
                             let selected = self.selected.contains(&id);
@@ -848,15 +951,10 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                                         let sz = tex.size_vec2();
                                         let sz =
                                             sz * (rect.width() / sz.x).min(rect.height() / sz.y);
-                                        ui.painter().image(
-                                            tex.id(),
+                                        egui::Image::new(tex).corner_radius(10.).paint_at(
+                                            ui,
                                             egui::Rect::from_center_size(rect.center(), sz)
-                                                .shrink(2.),
-                                            egui::Rect::from_min_max(
-                                                egui::Pos2::ZERO,
-                                                egui::pos2(1., 1.),
-                                            ),
-                                            C::WHITE,
+                                                .shrink(1.),
                                         );
                                     } else if self.requests.insert(id.clone()) {
                                         let path = if r["kind"] == "shot"
@@ -913,13 +1011,38 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                                                 .request_repaint_after(Duration::from_millis(80))
                                         }
                                     }
-                                    ui.painter().text(
-                                        rect.left_bottom() + vec2(10., -14.),
-                                        egui::Align2::LEFT_CENTER,
-                                        txt(r, "format").to_uppercase(),
-                                        egui::FontId::monospace(10.),
-                                        C::LIGHT_GRAY,
-                                    );
+                                    if hover > 0. || selected {
+                                        ui.painter().rect_stroke(
+                                            rect,
+                                            10.,
+                                            egui::Stroke::new(
+                                                1.5f32,
+                                                if selected {
+                                                    GOLD
+                                                } else {
+                                                    C::from_white_alpha((92. * hover) as u8)
+                                                },
+                                            ),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                    }
+                                    if r["kind"] != "shot" {
+                                        ui.painter().rect_filled(
+                                            egui::Rect::from_min_size(
+                                                rect.left_bottom() + vec2(7., -29.),
+                                                vec2(48., 22.),
+                                            ),
+                                            5.,
+                                            C::from_black_alpha(180),
+                                        );
+                                        ui.painter().text(
+                                            rect.left_bottom() + vec2(15., -18.),
+                                            egui::Align2::LEFT_CENTER,
+                                            txt(r, "format").to_uppercase(),
+                                            egui::FontId::monospace(10.),
+                                            C::LIGHT_GRAY,
+                                        );
+                                    }
                                     let badge = if r["kind"] == "shot" {
                                         "PNG".into()
                                     } else {
@@ -929,7 +1052,7 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                                         rect.max - vec2(65., 30.),
                                         vec2(58., 23.),
                                     );
-                                    ui.painter().rect_filled(tag, 4., C::from_black_alpha(200));
+                                    ui.painter().rect_filled(tag, 6., C::from_black_alpha(200));
                                     ui.painter().text(
                                         tag.center(),
                                         egui::Align2::CENTER_CENTER,
@@ -938,20 +1061,31 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                                         C::WHITE,
                                     );
                                     let check = rect.right_top() + vec2(-19., 19.);
-                                    ui.painter().circle_filled(
-                                        check,
-                                        10.,
+                                    if resp.hovered() || !self.selected.is_empty() {
+                                        ui.painter().circle_filled(
+                                            check,
+                                            10.,
+                                            if selected {
+                                                GOLD
+                                            } else {
+                                                C::from_black_alpha(190)
+                                            },
+                                        );
+                                        ui.painter().circle_stroke(
+                                            check,
+                                            10.,
+                                            egui::Stroke::new(1.0_f32, C::WHITE),
+                                        );
                                         if selected {
-                                            GOLD
-                                        } else {
-                                            C::from_black_alpha(190)
-                                        },
-                                    );
-                                    ui.painter().circle_stroke(
-                                        check,
-                                        10.,
-                                        egui::Stroke::new(1.0_f32, C::WHITE),
-                                    );
+                                            ui.painter().text(
+                                                check,
+                                                egui::Align2::CENTER_CENTER,
+                                                "✓",
+                                                egui::FontId::proportional(14.),
+                                                C::BLACK,
+                                            );
+                                        }
+                                    }
                                     if resp.clicked() {
                                         if !self.selected.is_empty()
                                             || resp
@@ -981,7 +1115,14 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                                         txt(&r["source"], "name"),
                                         r["sizeBytes"].as_f64().unwrap_or(0.) / 1e6
                                     );
-                                    ui.add(egui::Label::new(RichText::new(info).weak()).truncate());
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(info)
+                                                .size(12.)
+                                                .color(C::from_rgb(149, 155, 164)),
+                                        )
+                                        .truncate(),
+                                    );
                                 },
                             );
                         }
@@ -1014,7 +1155,7 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                 }
             }
         });
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui, |ui| {
         if self.session.iter().all(|s| !s.config["source"].is_object()) {
             egui::Frame::group(ui.style()).inner_margin(14).fill(SURF).show(ui,|ui|{
                 ui.strong(tr("Configurá tu primera captura","Set up your first capture"));
@@ -1022,7 +1163,7 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                 ui.label(txt(&self.cfg,"clipsDir"));folder_button(ui,&mut self.cfg["clipsDir"]);
                 check(ui,tr("Audio de la computadora","Computer audio"),&mut self.cfg["captureSystemAudio"]);
                 check(ui,tr("Micrófono","Microphone"),&mut self.cfg["captureMic"]);
-                check(ui,tr("Separar audio por aplicación","Separate app audio"),&mut self.cfg["captureAppAudio"]);
+                check(ui,tr("Separar audio por aplicación","Separate app audio"),&mut self.cfg["captureAppAudio"]);check(ui,tr("Guardar inputs junto al clip (incluye teclas y mouse en pantalla completa)","Save inputs beside the clip (includes full-screen keys and mouse)"),&mut self.cfg["rustInputs"]);
             });
         }
         ui.label(tr("Los atajos de cada pantalla quedan vinculados al dispositivo físico. Las ventanas cerradas se esperan en silencio.","Display shortcuts follow the physical device. Closed windows reconnect silently."));
@@ -1173,9 +1314,9 @@ ui.heading(RichText::new("Clips").size(19.).strong());
         self.session.push(s);
     }
     fn settings(&mut self, ui: &mut Ui) {
-        let width = ui.available_width().min(720.);
+        let width = (ui.available_width() - 14.).min(720.);
         let space = (ui.available_width() - width) * 0.5;
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui, |ui| {
             egui::Frame::new()
                 .inner_margin(egui::Margin {
                     left: space.min(127.) as i8,
@@ -1192,18 +1333,19 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                         self.shortcuts(ui);
                         let c = &mut self.cfg;
                         ui.separator();
-                        ui.strong(tr("Biblioteca", "Library"));
-                        select(
-                            ui,
-                            "language",
-                            &mut c["language"],
-                            &[("auto", "Windows"), ("es", "Español"), ("en", "English")],
-                        );
-                        ui.horizontal(|ui| {
-                            ui.label(txt(c, "clipsDir"));
-                            folder_button(ui, &mut c["clipsDir"]);
+                        if self.jump_inputs{ui.scroll_to_cursor(Some(egui::Align::Min)); self.jump_inputs=false;}
+                        ui.add_space(6.);ui.strong(tr("General","General"));
+                        preferences::group(ui,|ui|{
+                            preferences::row(ui,tr("Idioma de Clipper","Clipper language"),tr("Automático usa el idioma de Windows.","Automatic follows the Windows display language."),|ui|{
+                                select(ui,"language",&mut c["language"],&[("auto",tr("Automático","Automatic")),("es","Español"),("en","English")]);
+                            });
+                            ui.separator();
+                            preferences::row(ui,tr("Carpeta de clips","Clips folder"),txt(c,"clipsDir").to_owned().as_str(),|ui|folder_button(ui,&mut c["clipsDir"]));
                         });
-                        ui.separator();
+                        ui.add_space(8.);
+                        ui.strong(tr("Pistas de audio e inputs","Audio and inputs"));
+                        preferences::group(ui,|ui|{
+                        ui.horizontal_wrapped(|ui|{ui.label(tr("Micrófono","Microphone"));
                         egui::ComboBox::from_id_salt("mic")
                             .selected_text(
                                 self.mics
@@ -1222,25 +1364,20 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                                     ui.selectable_value(&mut c["rustMic"], json!(id), n);
                                 }
                             });
+                        });
                         ui.separator();
-                        ui.strong(tr("Inputs opcionales", "Optional inputs"));
-                        check(
-                ui,
-                tr(
-                    "Guardar botones del control y teclas de juego en una pista editable",
-                    "Save controller and game keys to an editable track",
-                ),
-                &mut c["rustInputs"],
-            );
-                        ui.weak(tr("Con el búfer activo se guardan botones del control. En pantalla completa también se guardan teclas, botones, movimiento y rueda del mouse en .inputs.json junto al clip.","While buffering, controller buttons are saved. In full screen, game keys, mouse buttons, motion and wheel are also saved in .inputs.json beside the clip."));
-                        check(
-                            ui,
-                            tr("Sonido al guardar clips", "Clip sound"),
+                        preferences::row(ui,tr("Grabar inputs","Record inputs"),tr("Guarda el control y, en pantalla completa, teclas y mouse junto al clip. Podés mostrar el mapa en el visor.","Saves controller inputs and full-screen keyboard and mouse activity with the clip. Show the map in the viewer."),|ui|preferences::switch(ui,&mut c["rustInputs"]));
+                        });
+                        ui.add_space(8.);
+                        ui.strong(tr("Sonidos de los atajos","Shortcut sounds"));
+                        preferences::group(ui,|ui|{
+                        ui.weak(tr("Suenan al pulsar el atajo. Si falla el guardado, vas a ver un aviso.","Sounds play on keypress. You'll see a message if saving fails."));
+                        check(ui,tr("Clip", "Clip"),
                             &mut c["soundCue"],
                         );
                         check(
                             ui,
-                            tr("Sonido al guardar capturas", "Screenshot sound"),
+                            tr("Captura de pantalla", "Screenshot"),
                             &mut c["screenshotSound"],
                         );
                         let mut level = c["soundCueVolume"].as_f64().unwrap_or(0.5);
@@ -1253,29 +1390,6 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                         {
                             c["soundCueVolume"] = json!(level)
                         }
-                        check(
-                            ui,
-                            tr(
-                                "Copiar capturas al portapapeles",
-                                "Copy screenshots to clipboard",
-                            ),
-                            &mut c["screenshotCopy"],
-                        );
-                        check(
-                            ui,
-                            tr("Iniciar con Windows", "Start with Windows"),
-                            &mut c["launchOnStartup"],
-                        );
-                        check(
-                            ui,
-                            tr("Reproducir al pasar el mouse", "Play on hover"),
-                            &mut c["hoverPlayback"],
-                        );
-                        check(
-                            ui,
-                            tr("Sonido en las vistas previas", "Preview audio"),
-                            &mut c["previewSound"],
-                        );
                         for (k, title, shot) in [
                             ("clipSoundFile", "Clip", false),
                             ("screenshotSoundFile", tr("Captura", "Capture"), true),
@@ -1296,10 +1410,25 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                                 if ui.button(tr("Predeterminado", "Default")).clicked() {
                                     c[k] = J::Null
                                 }
-                                ui.weak(txt(c, k));
+                                ui.weak(if txt(c,k).is_empty(){tr("Original","Original")}else{Path::new(txt(c,k)).file_name().and_then(|n|n.to_str()).unwrap_or_default()});
                             });
                         }
-                        ui.separator();
+                        });
+                        ui.add_space(8.);
+                        ui.strong(tr("Biblioteca y arranque","Library and startup"));
+                        preferences::group(ui,|ui|{
+                        for (key,label) in [
+                        ("screenshotCopy",tr("Copiar capturas al portapapeles","Copy screenshots to clipboard")),
+                        ("hoverPlayback",tr("Reproducir al pasar el mouse","Play on hover")),
+                        ("previewSound",tr("Sonido en las vistas previas","Preview audio")),
+                        ("launchOnStartup",tr("Iniciar con Windows","Start with Windows")),
+                        ("startMinimized",tr("Abrir en bandeja","Start minimized"))]{
+                            ui.horizontal(|ui|{ui.label(label);ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|preferences::switch(ui,&mut c[key]));});
+                        }
+                        });
+                        ui.add_space(8.);
+                        ui.strong(tr("Almacenamiento","Storage"));
+                        preferences::group(ui,|ui|{
                         let used: u64 = self
                             .rows
                             .iter()
@@ -1335,13 +1464,11 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                                 "Keeps recordings, screenshots and the newest clip.",
                             ));
                         }
-                        check(
-                            ui,
-                            tr("Abrir en bandeja", "Start minimized"),
-                            &mut c["startMinimized"],
-                        );
-                        ui.separator();
+
+                        });
+                        ui.add_space(8.);
                         ui.strong(tr("Grabación continua", "Continuous recording"));
+                        preferences::group(ui,|ui|{
                         field(
                             ui,
                             tr("Iniciar / detener", "Start / stop"),
@@ -1356,8 +1483,11 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                             "Dejá los campos vacíos para usar solo botones. Ejemplo   Ctrl+F11",
                             "Leave shortcuts blank to use buttons only. Example   Ctrl+F11",
                         ));
+                        });
+                        ui.add_space(10.);
+                        if action(ui,tr("Guardar y aplicar","Save and apply")){if let Err(e)=self.apply(){self.notify(e.to_string())}}
                         ui.separator();
-                        ui.label(format!("Clipper · Rust   {}", env!("CARGO_PKG_VERSION")));
+                        ui.label(format!("Clipper   {}", env!("CARGO_PKG_VERSION")));
                         if self.updater.show(ui, !pending() && self.long.is_none()) {
                             self.quit = true;
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close)

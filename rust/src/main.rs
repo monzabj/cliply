@@ -160,7 +160,7 @@ fn run() -> Result<()> {
     let options = eframe::NativeOptions {
         vsync: true,
         viewport: egui::ViewportBuilder::default()
-            .with_title("Clipper · Rust")
+            .with_title("Clipper")
             .with_icon(icon.clone())
             .with_min_inner_size([720., 480.])
             .with_inner_size(
@@ -169,7 +169,13 @@ fn run() -> Result<()> {
                 {
                     [720., 480.]
                 } else {
-                    [1210., 760.]
+                    if std::env::var_os("CLIPPER_TEST_SCREEN").is_some()
+                        && std::env::var_os("CLIPPER_TEST_WIDE").is_some()
+                    {
+                        [1920., 1040.]
+                    } else {
+                        [1210., 760.]
+                    }
                 },
             ),
         ..Default::default()

@@ -1,5 +1,5 @@
 use super::*;
-fn group(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+pub(super) fn group(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .corner_radius(12.)
         .stroke(egui::Stroke::new(1.0f32, C::from_rgb(45, 47, 51)))
@@ -10,7 +10,7 @@ fn group(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
             body(ui);
         });
 }
-fn row(ui: &mut Ui, title: &str, detail: &str, control: impl FnOnce(&mut Ui)) {
+pub(super) fn row(ui: &mut Ui, title: &str, detail: &str, control: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         let w = ui.available_width();
         ui.allocate_ui_with_layout(
@@ -28,7 +28,7 @@ fn row(ui: &mut Ui, title: &str, detail: &str, control: impl FnOnce(&mut Ui)) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
     });
 }
-fn switch(ui: &mut Ui, v: &mut J) {
+pub(super) fn switch(ui: &mut Ui, v: &mut J) {
     let (r, resp) = ui.allocate_exact_size(vec2(34., 19.), egui::Sense::click());
     if resp.clicked() {
         *v = json!(*v != true)

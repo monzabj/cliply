@@ -10,7 +10,7 @@ Aplicación de escritorio en Rust con egui, Windows Media Foundation, OpenGL, WA
 
 La primera apertura lee la configuración existente. Las preferencias nativas se guardan en `%APPDATA%/Clipper/rust-settings.json`. Se mantiene la biblioteca, incluidos los videos guardados en otras carpetas. Al escribir por primera vez un índice existente se guarda una copia de metadatos en `index.before-rust.json`. Las ediciones, movimientos y envíos a la papelera afectan a los archivos reales. Al guardar un recorte se conserva el video original en `.originals`.
 
-En Ajustes podés activar la pista de inputs. El archivo local editable puede incluir teclas de ventanas a pantalla completa, mouse y botones de control. Compartí solo el video si querés compartir el resultado.
+La pista de inputs está activa de forma predeterminada si no elegiste una preferencia antes. Se puede desactivar en Ajustes. El archivo local editable puede incluir teclas de ventanas a pantalla completa, mouse y botones de control. Compartí solo el video si querés compartir el resultado.
 
 ## Desarrollo en Windows
 
