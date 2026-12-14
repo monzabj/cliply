@@ -1,4 +1,4 @@
-# Clipper Rust para Windows x64
+# Clipper Rust 2.4 en desarrollo para Windows x64
 
 Esta beta portátil tiene interfaz, bandeja, atajos, gestión de la biblioteca, editor, audio e inputs en Rust. Usa las API de Windows, OpenGL y el ejecutable de FFmpeg incluido para capturar, codificar y procesar archivos. Funciona sin Electron, Node, WebView ni los auxiliares de C# de la versión clásica.
 
@@ -7,7 +7,7 @@ Esta beta portátil tiene interfaz, bandeja, atajos, gestión de la biblioteca, 
 1. Salí de Clipper desde el menú de la bandeja. No abras ambas versiones a la vez.
 2. Extraé todo el ZIP en una carpeta nueva y ejecutá `Clipper.exe`. Mantené `ffmpeg.exe` al lado.
 3. En **Captura** comprobá las pantallas y los atajos. En **Ajustes** podés activar la pista de inputs opcional. El archivo editable puede contener teclas de ventanas a pantalla completa y botones de control. Compartí solo el MP4 si querés compartir el video.
-4. Para volver, salí desde la bandeja y abrí tu instalación habitual. El instalador en línea y el actualizador estable siguen en la versión clásica.
+4. Para volver, salí desde la bandeja y abrí tu instalación habitual. El instalador en línea y el actualizador estable siguen en la 2.3.0.
 
 La primera apertura lee la configuración existente. La beta guarda sus preferencias en `%APPDATA%/Clipper/rust-settings.json`. Usa la misma biblioteca, incluidos los videos guardados en otras carpetas. Al escribir por primera vez un índice existente guarda una copia `index.before-rust.json`. Esa copia contiene metadatos. Las ediciones, movimientos y envíos a la papelera afectan los archivos reales. Al guardar un recorte se conserva el video original en `.originals`.
 
@@ -20,9 +20,13 @@ La primera apertura lee la configuración existente. La beta guarda sus preferen
 
 ## Alcance
 
-Todavía faltan la actualización automática de la beta, el inicio automático propio, algunos ajustes de la versión clásica, la previsualización al pasar el mouse, la tira de miniaturas y las opciones avanzadas de importación. Los mapas están redibujados y la pista nueva no guarda movimiento ni rueda del mouse. El audio por aplicación depende de la compatibilidad de Windows. Modificar una aplicación reconstruye la mezcla con las pistas aisladas disponibles. Si falta una pista, ese sonido puede quedar fuera de la mezcla. La grabación continua aprovecha el codificador activo de la fuente y su recuperación es distinta de la del búfer.
+Esta beta recupera la composición clásica con barra lateral, estado del búfer, grabación continua, tarjetas de captura y un visor proporcional con tiradores de recorte. La interfaz nativa todavía tiene diferencias de detalle con la 2.2. Al ocultar el mapa se vuelve a solicitar reproducción directa en Windows para los MP4 compatibles.
 
-La beta reduce la memoria en las pruebas de captura. La reproducción requiere más CPU que la versión clásica en el equipo de prueba. Ver [mediciones y condiciones](https://github.com/monzabj/cliply/blob/main/rust/RESULTADOS.md).
+Esta rama incorpora vistas previas, tira de recorte, filtros, sonidos, idioma, inicio con Windows, límite de almacenamiento, atajos fijables e importación de varias carpetas. En el modo de mover, el importador compara el SHA-256 del origen y la copia antes de enviar el original a la papelera. La limpieza de clips antiguos es opcional y puede activarse en Ajustes.
+
+Quedan pendientes la validación de los controles físicos, los textos secundarios en inglés y la paridad de la configuración inicial. La captura usa H.264 y todavía falta la opción VP9. Los mapas están redibujados y la pista nueva no guarda movimiento ni rueda del mouse. El audio por aplicación depende de la compatibilidad de Windows. Modificar una aplicación reconstruye la mezcla con las pistas aisladas disponibles. Si falta una pista, ese sonido puede quedar fuera de la mezcla. La grabación continua aprovecha el codificador activo de la fuente y su recuperación es distinta de la del búfer.
+
+La primera beta 2.3 redujo la memoria en las pruebas de captura. La reproducción requirió más CPU que la versión clásica en el equipo de prueba. Ver [mediciones y condiciones](https://github.com/monzabj/cliply/blob/main/rust/RESULTADOS.md).
 
 ## Compilar
 

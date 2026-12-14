@@ -246,3 +246,22 @@ fn continuous_and_clip() -> Result<()> {
     }
     Ok(())
 }
+#[test]
+fn medal_scan_separates_images_and_deduplicates_roots() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let base = tempfile::tempdir()?;
+    let game = source.path().join("Game");
+    fs::create_dir(&game)?;
+    pattern(&game.join("clip.mp4"))?;
+    image::RgbImage::new(32, 32).save(game.join("shot.png"))?;
+    let roots = vec![source.path().to_path_buf(), game.clone()];
+    let clips = scan_medal(base.path(), &roots, false)?;
+    assert_eq!(clips.files.len(), 1);
+    assert_eq!(clips.shots, 0);
+    let all = scan_medal(base.path(), &roots, true)?;
+    assert_eq!((all.files.len(), all.shots), (2, 1));
+    assert_eq!(import_medal(base.path(), all, false)?, 2);
+    assert_eq!(scan_medal(base.path(), &roots, true)?.duplicates, 2);
+    assert!(game.join("clip.mp4").is_file());
+    Ok(())
+}

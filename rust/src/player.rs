@@ -113,6 +113,7 @@ fn listen(
     Ok(())
 }
 pub struct Player {
+    pub apps_open: bool,
     strip: Option<Receiver<egui::ColorImage>>,
     film: Option<egui::TextureHandle>,
     audio_pending: bool,
@@ -180,13 +181,14 @@ impl Player {
         let mut p = Self {
             renamed: false,
             strip: None,
+            apps_open: false,
             film: None,
             audio_pending: false,
             last_draw: Instant::now(),
-            direct: if !shot && path.extension().is_some_and(|e| e == "mp4") && !map.show {
-                ui::parent().and_then(|w| direct::Direct::open(&path, w).ok())
-            } else {
+            direct: if map.show {
                 None
+            } else {
+                Self::open_direct(&path, shot)
             },
             row: r,
             base: base.into(),
@@ -217,6 +219,28 @@ impl Player {
         };
         p.seek(left, !shot);
         Ok(p)
+    }
+    fn open_direct(path: &Path, shot: bool) -> Option<direct::Direct> {
+        if !(std::env::var_os("CLIPPER_TEST_SCREEN").is_some()
+            && std::env::var_os("CLIPPER_TEST_DATA").is_some())
+            && !shot
+            && path.extension().is_some_and(|e| e == "mp4")
+        {
+            ui::parent().and_then(|w| direct::Direct::open(path, w).ok())
+        } else {
+            None
+        }
+    }
+    pub fn toggle_map(&mut self) {
+        self.map.show = !self.map.show;
+        if !self.map.show {
+            self.direct = Self::open_direct(&self.src, self.shot);
+            self.frames = None;
+            self.video = None;
+            self.overlay = None;
+            self.last = usize::MAX;
+        }
+        self.seek(self.pos, self.playing);
     }
     pub fn seek(&mut self, time: f64, play: bool) {
         self.stop.store(true, Relaxed);
@@ -417,7 +441,7 @@ impl Player {
                 if duration > 10. {
                     cmd.args(["-skip_frame", "nokey"]);
                 }
-                let filter=format!("fps=12/{:.4}:round=up,scale=128:72:force_original_aspect_ratio=decrease,pad=128:72:(ow-iw)/2:(oh-ih)/2,tile=12x1",duration.max(0.1));
+                let filter=format!("fps=12/{:.4}:round=up,scale=128:72:force_original_aspect_ratio=decrease,pad=128:72:(ow-iw)/2:(oh-ih)/2,tpad=stop_mode=clone:stop=12,tile=12x1",duration.max(0.1));
                 if let Ok(out) = cmd
                     .arg("-i")
                     .arg(path)
@@ -447,6 +471,22 @@ impl Player {
             self.film = Some(ui.ctx().load_texture("timeline", im, Default::default()));
             self.strip = None;
         }
+        let (ruler, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 13.), egui::Sense::hover());
+        let ticks = (ruler.width() / 180.).floor().max(2.) as usize;
+        for i in 0..ticks {
+            let sec = self.dur * i as f64 / ticks as f64;
+            ui.painter().text(
+                egui::pos2(
+                    ruler.left() + ruler.width() * i as f32 / ticks as f32,
+                    ruler.center().y,
+                ),
+                egui::Align2::LEFT_CENTER,
+                format!("{}:{:02}", sec as u64 / 60, sec as u64 % 60),
+                egui::FontId::monospace(10.),
+                C::GRAY,
+            );
+        }
         let (rect, res) = ui.allocate_exact_size(
             egui::vec2(
                 ui.available_width(),
@@ -454,6 +494,7 @@ impl Player {
             ),
             egui::Sense::click_and_drag(),
         );
+        let rect = rect.shrink2(egui::vec2(9., 2.));
         if let Some(tex) = &self.film {
             ui.painter().image(
                 tex.id(),
@@ -472,6 +513,52 @@ impl Player {
         }
         ui.painter()
             .vline(x(self.pos), rect.y_range(), (2., C::GOLD));
+        let mut seek = None;
+        let selected = egui::Rect::from_min_max(
+            egui::pos2(x(self.left), rect.top()),
+            egui::pos2(x(self.right), rect.bottom()),
+        );
+        ui.painter()
+            .rect_stroke(selected, 4., (2., C::WHITE), egui::StrokeKind::Inside);
+        for (i, edge) in [(0, selected.left() - 5.), (1, selected.right() + 5.)] {
+            let handle = egui::Rect::from_center_size(
+                egui::pos2(edge, rect.center().y),
+                egui::vec2(14., rect.height() + 5.),
+            );
+            let hit = ui
+                .interact(handle, ui.id().with(("cut", i)), egui::Sense::drag())
+                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+            ui.painter()
+                .rect_filled(handle, 4., if hit.dragged() { C::GOLD } else { C::WHITE });
+            for dx in [-1.5, 1.5] {
+                ui.painter().vline(
+                    edge + dx,
+                    rect.center().y - 7.0..=rect.center().y + 7.,
+                    (1., C::GRAY),
+                );
+            }
+            if hit.dragged() || hit.drag_stopped() {
+                if let Some(mouse) = hit.interact_pointer_pos() {
+                    let time =
+                        ((mouse.x - rect.left()) / rect.width()).clamp(0., 1.) as f64 * self.dur;
+                    if i == 0 {
+                        self.left = time.min((self.right - 0.1).max(0.));
+                    } else {
+                        self.right = time.max((self.left + 0.1).min(self.dur));
+                    }
+                    if hit.drag_stopped() {
+                        seek = Some(if i == 0 {
+                            self.left
+                        } else {
+                            (self.right - 0.08).max(self.left)
+                        })
+                    }
+                }
+            }
+        }
+        if seek.is_some() {
+            return seek;
+        }
         res.interact_pointer_pos()
             .filter(|_| res.clicked() || res.drag_stopped())
             .map(|p| ((p.x - rect.left()) / rect.width()).clamp(0., 1.) as f64 * self.dur)

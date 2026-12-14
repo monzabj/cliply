@@ -163,7 +163,15 @@ fn run() -> Result<()> {
             .with_title("Clipper · Rust")
             .with_icon(icon.clone())
             .with_min_inner_size([720., 480.])
-            .with_inner_size([1210., 760.]),
+            .with_inner_size(
+                if std::env::var_os("CLIPPER_TEST_SCREEN").is_some()
+                    && std::env::var_os("CLIPPER_TEST_SMALL").is_some()
+                {
+                    [720., 480.]
+                } else {
+                    [1210., 760.]
+                },
+            ),
         ..Default::default()
     };
     eframe::run_native(
@@ -184,5 +192,25 @@ fn main() {
                 .show();
         }
         std::process::exit(1)
+    }
+}
+static ENGLISH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn language(c: &J) {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    let en = match txt(c, "language") {
+        "en" => true,
+        "es" => false,
+        _ => unsafe { GetUserDefaultUILanguage() & 0x3ff != 10 },
+    };
+    ENGLISH.store(en, std::sync::atomic::Ordering::Relaxed);
+}
+fn tr(es: &'static str, en: &'static str) -> &'static str {
+    if ENGLISH.load(std::sync::atomic::Ordering::Relaxed) {
+        en
+    } else {
+        es
     }
 }

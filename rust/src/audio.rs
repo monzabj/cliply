@@ -308,11 +308,44 @@ pub fn save(dir: &Path, dst: &Path, dur: f64, row: &mut J) -> Result<()> {
     row["audioBytes"] = json!(bytes);
     Ok(())
 }
-pub fn cue(level: f32, shot: bool) {
+pub fn cue(c: &J, shot: bool) {
+    let level = c["soundCueVolume"].as_f64().unwrap_or(0.5) as f32;
+    let file = PathBuf::from(txt(
+        c,
+        if shot {
+            "screenshotSoundFile"
+        } else {
+            "clipSoundFile"
+        },
+    ));
     use rodio::{source::SineWave, Source};
     thread::spawn(move || {
         if let Ok((_stream, handle)) = rodio::OutputStream::try_default() {
             if let Ok(sink) = rodio::Sink::try_new(&handle) {
+                if file.is_file() {
+                    if let Ok(out) = ff()
+                        .arg("-i")
+                        .arg(file)
+                        .args([
+                            "-vn", "-t", "5", "-ar", "48000", "-ac", "2", "-f", "s16le", "pipe:1",
+                        ])
+                        .output()
+                    {
+                        if out.status.success() {
+                            sink.set_volume(level.clamp(0., 1.));
+                            let data = out
+                                .stdout
+                                .as_chunks::<2>()
+                                .0
+                                .iter()
+                                .map(|x| i16::from_le_bytes(*x))
+                                .collect::<Vec<_>>();
+                            sink.append(rodio::buffer::SamplesBuffer::new(2, 48000, data));
+                            sink.sleep_until_end();
+                            return;
+                        }
+                    }
+                }
                 sink.set_volume(level.clamp(0., 1.) * 0.18);
                 sink.append(
                     SineWave::new(if shot { 740. } else { 520. })

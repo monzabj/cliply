@@ -96,6 +96,39 @@ fn source(cmd: &mut Command, s: &J, fps: u64, gpu: bool) {
         ]);
     }
 }
+pub fn preview(s: &J) -> Option<egui::ColorImage> {
+    let mut cmd = ff();
+    source(&mut cmd, s, 10, false);
+    let mut child = cmd
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut pipe = child.stdout.take()?;
+    let read = thread::spawn(move || {
+        let mut pixels = vec![0; 320 * 180 * 3];
+        pipe.read_exact(&mut pixels).ok()?;
+        Some(egui::ColorImage::from_rgb([320, 180], &pixels))
+    });
+    let start = Instant::now();
+    while matches!(child.try_wait(), Ok(None)) && start.elapsed() < Duration::from_secs(3) {
+        thread::sleep(Duration::from_millis(30))
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    read.join().ok()?
+}
 pub fn shot(base: PathBuf, src: J, copy: bool, only: bool) -> Result<()> {
     let s = resolve(&src)?;
     let d = base.join("Capturas");
@@ -383,7 +416,7 @@ impl Feed {
         Ok("Grabación guardada".into())
     }
 }
-fn game() -> String {
+pub fn game() -> String {
     desktop::foreground(0)
         .and_then(|s| s.split_once(':').map(|(_, n)| n.to_owned()))
         .filter(|s| !s.is_empty())

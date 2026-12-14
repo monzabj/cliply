@@ -36,7 +36,7 @@ pub fn cfg() -> Result<J> {
             PathBuf::from(std::env::var_os("USERPROFILE").unwrap()).join("Videos/Clipper")
         });
     }
-    for (k,v) in json!({"captureSystemAudio":true,"captureAppAudio":true,"captureMic":true,"fps":60,"videoBitrateMbps":12,"sessions":[],"hotkeys":[],"language":"es","soundCue":true,"screenshotCopy":true,"previewSound":true,"diskLimitGB":0}).as_object().unwrap(){if value[k].is_null(){value[k]=v.clone()}}
+    for (k,v) in json!({"captureSystemAudio":true,"captureAppAudio":true,"captureMic":true,"fps":60,"videoBitrateMbps":12,"sessions":[],"hotkeys":[],"language":"es","soundCue":true,"screenshotCopy":true,"hoverPlayback":true,"previewSound":true,"diskLimitGB":0}).as_object().unwrap(){if value[k].is_null(){value[k]=v.clone()}}
     ensure!(
         value["sessions"].is_array() && value["hotkeys"].is_array(),
         "Configuración inválida"
@@ -247,16 +247,29 @@ pub fn import_key(path: &Path) -> Result<String> {
     }
     Ok(format!("{:x}", hash.finalize()))
 }
+#[cfg(test)]
 pub fn import(base: &Path, dir: &Path) -> Result<usize> {
+    let scan = scan_medal(base, &[dir.to_owned()], true)?;
+    import_medal(base, scan, false)
+}
+#[derive(Default)]
+pub struct Scan {
+    pub files: Vec<PathBuf>,
+    pub bytes: u64,
+    pub shots: usize,
+    pub duplicates: usize,
+}
+pub fn scan_medal(base: &Path, roots: &[PathBuf], include_shots: bool) -> Result<Scan> {
+    let mut scan = Scan::default();
+    let base_path = base.canonicalize()?;
     let mut known = std::collections::HashSet::new();
     for r in list(base)? {
         known.insert(txt(&r, "importKey").to_owned());
     }
-    let mut pending = vec![dir.canonicalize()?];
+    let mut pending = roots.to_vec();
     let mut visited = std::collections::HashSet::new();
-    let mut n = 0;
     while let Some(d) = pending.pop() {
-        if !visited.insert(d.canonicalize()?) || d.canonicalize()? == base.canonicalize()? {
+        if !visited.insert(d.canonicalize()?) || d.canonicalize()?.starts_with(&base_path) {
             continue;
         }
         for e in fs::read_dir(&d)? {
@@ -283,35 +296,135 @@ pub fn import(base: &Path, dir: &Path) -> Result<usize> {
             {
                 continue;
             }
-            let key = import_key(&p)?;
-            if known.contains(&key) {
+            let shot = ext != "mp4" && ext != "webm";
+            if shot && !include_shots {
                 continue;
             }
-            let shot = ext != "mp4" && ext != "webm";
-            let target = if shot {
-                base.join("Capturas")
-            } else {
-                base.to_path_buf()
-            };
-            let dst = unique(&target, &p.file_stem().unwrap().to_string_lossy(), &ext);
-            let dur = if shot { 0. } else { probe(&p)?.0 };
-            let mut row = media(
-                &p,
-                dur,
-                &json!({"name":"Medal","type":"screen","app":d.file_name().unwrap_or_default().to_string_lossy()}),
-            )?;
-            row["fileName"] = json!(dst.file_name().unwrap().to_string_lossy());
-            row["createdAt"] = json!(chrono::DateTime::<chrono::Utc>::from(
-                p.metadata()?.modified()?
-            )
-            .to_rfc3339());
-            row["importKey"] = json!(key);
-            known.insert(key);
-            copy_new(&p, &dst)?;
-            let _ = thumb(base, &mut row);
-            commit(base, &row, false)?;
-            n += 1;
+            if !known.insert(import_key(&p)?) {
+                scan.duplicates += 1;
+                continue;
+            }
+            scan.bytes += p.metadata()?.len();
+            scan.shots += shot as usize;
+            scan.files.push(p);
         }
+    }
+    Ok(scan)
+}
+pub fn import_medal(base: &Path, scan: Scan, moving: bool) -> Result<usize> {
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(base.join(".medal-import.lock"))?;
+    lock.try_lock()
+        .map_err(|_| anyhow::anyhow!("Ya hay una importación activa"))?;
+    let mut known: std::collections::HashSet<_> = list(base)?
+        .iter()
+        .map(|r| txt(r, "importKey").to_owned())
+        .collect();
+    let mut n = 0;
+    for p in scan.files {
+        let d = p.parent().context("Origen inválido")?;
+        let ext = p
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        let key = import_key(&p)?;
+        if known.contains(&key) {
+            continue;
+        }
+        let shot = ext != "mp4" && ext != "webm";
+        let target = if shot {
+            base.join("Capturas")
+        } else {
+            base.to_path_buf()
+        };
+        let dst = unique(&target, &p.file_stem().unwrap().to_string_lossy(), &ext);
+        let dur = if shot { 0. } else { probe(&p)?.0 };
+        let mut row = media(
+            &p,
+            dur,
+            &json!({"name":"Medal","type":"screen","app":d.file_name().unwrap_or_default().to_string_lossy()}),
+        )?;
+        row["fileName"] = json!(dst.file_name().unwrap().to_string_lossy());
+        row["createdAt"] =
+            json!(chrono::DateTime::<chrono::Utc>::from(p.metadata()?.modified()?).to_rfc3339());
+        row["importKey"] = json!(key);
+        known.insert(key);
+        copy_new(&p, &dst)?;
+        let _ = thumb(base, &mut row);
+        commit(base, &row, false)?;
+        if moving {
+            use sha2::{Digest, Sha256};
+            let digest = |p: &Path| -> Result<_> {
+                let mut h = Sha256::new();
+                std::io::copy(&mut fs::File::open(p)?, &mut h)?;
+                Ok(h.finalize())
+            };
+            ensure!(
+                digest(&p)? == digest(&dst)?,
+                "No se pudo verificar la copia"
+            );
+            trash::delete(&p)?;
+        }
+        n += 1;
+    }
+    Ok(n)
+}
+pub fn login(c: &J) -> Result<()> {
+    if std::env::var_os("CLIPPER_TEST_DATA").is_some() {
+        return Ok(());
+    }
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")?;
+    let name = "electron.app.Clipper";
+    if c["launchOnStartup"] == true {
+        let hidden = if c["startMinimized"] == true {
+            " --hidden"
+        } else {
+            ""
+        };
+        key.set_value(
+            name,
+            &format!("\"{}\"{}", std::env::current_exe()?.display(), hidden),
+        )?;
+    } else if let Err(err) = key.delete_value(name) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            return Err(err.into());
+        }
+    }
+    Ok(())
+}
+pub fn clip_bytes(row: &J) -> u64 {
+    [
+        &row["sizeBytes"],
+        &row["audioBytes"],
+        &row["savedEdit"]["originalSize"],
+    ]
+    .into_iter()
+    .filter_map(J::as_u64)
+    .sum()
+}
+pub fn prune(base: &Path, limit: u64) -> Result<usize> {
+    if limit == 0 {
+        return Ok(0);
+    }
+    let clips: Vec<_> = list(base)?
+        .into_iter()
+        .filter(|r| r["kind"] != "shot" && r["recording"] != true && !r["storageDir"].is_string())
+        .collect();
+    let mut bytes: u64 = clips.iter().map(clip_bytes).sum();
+    let mut n = 0;
+    for row in clips.iter().skip(1).rev() {
+        if bytes <= limit {
+            break;
+        }
+        transfer(base, row, None, true)?;
+        bytes = bytes.saturating_sub(clip_bytes(row));
+        n += 1;
     }
     Ok(n)
 }

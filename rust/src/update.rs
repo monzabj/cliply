@@ -195,19 +195,28 @@ impl State {
                 }
             }
             Self::Checking(_) => {
-                ui.label("Buscando actualizaciones…");
+                ui.label(tr("Buscando actualizaciones…", "Checking for updates…"));
             }
             Self::Downloading(_) => {
-                ui.label("Descargando y verificando…");
+                ui.label(tr(
+                    "Descargando y verificando…",
+                    "Downloading and verifying…",
+                ));
             }
             _ => {
                 if let Self::Error(e) = self {
                     ui.label(e.as_str());
                 }
                 if matches!(self, Self::Current) {
-                    ui.label("Tenés la última versión.");
+                    ui.label(tr(
+                        "Tenés la última versión.",
+                        "You have the latest version.",
+                    ));
                 }
-                if ui.button("Buscar actualizaciones").clicked() {
+                if ui
+                    .button(tr("Buscar actualizaciones", "Check for updates"))
+                    .clicked()
+                {
                     *self = Self::Checking(run(check))
                 }
             }
