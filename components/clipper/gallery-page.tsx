@@ -664,6 +664,9 @@ function ClipCard({ clip, onOpen, selecting, selected, onSelect }: { clip: ClipM
         await deleteClip(clip.id)
         toast(t('toast.deleted'))
       }
+      if (action === 'copy' && await api?.copyClipFile(clip.id)) {
+        toast.success(t('viewer.copied'))
+      }
     },
     [api, clip.id, deleteClip, t],
   )

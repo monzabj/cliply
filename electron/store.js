@@ -1,6 +1,7 @@
 const { app } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs/promises')
+const { existsSync } = require('node:fs')
 const { setTimeout: delay } = require('node:timers/promises')
 const { samePhysicalSource, pinHotkeys } = require('./source-identity')
 const { originalPath } = require('./media-paths')
@@ -41,7 +42,11 @@ const DEFAULT_SETTINGS = {
   monitorSetup: 'single',
 }
 
-const settingsPath = () => path.join(app.getPath('userData'), 'settings.json')
+const settingsPath = () => {
+  const profile = app.getPath('userData')
+  const nativeSettings = path.join(profile, 'rust-settings.json')
+  return existsSync(nativeSettings) ? nativeSettings : path.join(profile, 'settings.json')
+}
 const defaultClipsDir = () => path.join(app.getPath('videos'), 'Clipper')
 
 async function readJson(file, fallback) {
@@ -101,6 +106,8 @@ async function writeJsonUnlocked(file, data) {
  */
 function migrate(saved) {
   const out = { ...DEFAULT_SETTINGS, ...saved }
+  if (saved.setupDone === undefined && saved.sessions?.some(s => s.source)) out.setupDone = true
+  if (saved.pruneEnabled === false) out.diskLimitGB = 0
 
   if (!Array.isArray(out.sessions) || !out.sessions.length) {
     out.sessions = [
@@ -218,10 +225,27 @@ async function getSettings() {
 }
 
 async function saveSettings(settings) {
-  settings = migrate(settings)
-  await writeJson(settingsPath(), settings)
+  const file = settingsPath()
+  await serialFile(file, async () => {
+    const current = await readJson(file, {})
+    const updated = { ...current, ...settings }
+    if (settings.diskLimitGB !== migrate(current).diskLimitGB && Number.isFinite(settings.diskLimitGB)) {
+      updated.pruneEnabled = settings.diskLimitGB > 0
+    }
+    settings = migrate(updated)
+    if (typeof current.rustInputs === 'boolean') settings.rustInputs = current.rustInputs
+    await writeJsonUnlocked(file, settings)
+  })
   await ensureDirs()
   return settings
+}
+
+async function setInputEnabled(enabled) {
+  const file = settingsPath()
+  await serialFile(file, async () => {
+    const current = await readJson(file, null) || await readJson(file + '.bak', {})
+    await writeJsonUnlocked(file, { ...current, rustInputs: enabled })
+  })
 }
 
 async function getClipsDir() {
@@ -338,6 +362,7 @@ module.exports = {
   removeShot,
   getSettings,
   saveSettings,
+  setInputEnabled,
   getClipsDir,
   ensureDirs,
   listClips,

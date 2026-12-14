@@ -80,7 +80,7 @@ const TRAY_TEXT = {
 const MENU_TEXT = {
   reveal: 'Abrir ubicación del archivo',
   play: 'Reproducir con el reproductor del sistema',
-  copyName: 'Copiar nombre del archivo',
+  copyClip: 'Copiar clip',
   delete: 'Borrar clip',
 }
 
@@ -117,6 +117,7 @@ async function createWindow() {
     minHeight: 640,
     backgroundColor: '#15161a',
     title: 'Clipper',
+    icon: path.join(__dirname, '..', 'build', 'icon.ico'),
     autoHideMenuBar: true,
     show: !startHidden,
     webPreferences: {
@@ -1780,9 +1781,18 @@ function registerIpc() {
         { label: MENU_TEXT.reveal, click: () => { shell.showItemInFolder(full); resolve('reveal') } },
         { label: MENU_TEXT.play, click: () => { shell.openPath(full); resolve('play') } },
         { type: 'separator' },
-        { label: MENU_TEXT.copyName, click: () => { clipboard.writeText(clip.fileName); resolve('copy') } },
+        { label: MENU_TEXT.copyClip, click: () => resolve('copy') },
         { type: 'separator' },
-        { label: MENU_TEXT.delete, click: () => resolve('delete') },
+        { label: MENU_TEXT.delete, click: () => resolve(
+          dialog.showMessageBoxSync(win, {
+            type: 'warning',
+            buttons: ['Cancelar', 'Mover a la papelera'],
+            defaultId: 0,
+            cancelId: 0,
+            message: '¿Borrar este clip?',
+            detail: clip.fileName,
+          }) === 1 ? 'delete' : null
+        ) },
       ])
       menu.popup({ window: win, callback: () => resolve(null) })
     })
@@ -1805,6 +1815,18 @@ if (!gotLock) {
   })
 
   app.whenReady().then(async () => {
+    if (process.platform === 'win32') {
+      try {
+        const profile = app.getPath('userData')
+        await fs.mkdir(profile, { recursive: true })
+        require('./clipper_core.node').lockLibrary(profile)
+      } catch (error) {
+        log.write('inicio', 'No se pudo bloquear la biblioteca: ' + error.message)
+        dialog.showErrorBox('Clipper', 'Cerrá la otra edición de Clipper desde la bandeja antes de abrir esta versión.')
+        app.quit()
+        return
+      }
+    }
     native.setDisplayResolver(resolveCaptureSource)
     registerProtocols()
     setupDisplayMediaHandler()

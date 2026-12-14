@@ -4,6 +4,7 @@ directories:
   output: dist
 files:
   - electron/**
+  - build/icon.ico
   - out/**
   - public/tray-idle-16.png
   - public/tray-idle-32.png

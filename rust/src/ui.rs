@@ -117,6 +117,16 @@ struct Long {
     dir: PathBuf,
     markers: Vec<J>,
 }
+fn tray_icon(recording: bool) -> Result<tray_icon::Icon> {
+    let bytes = if recording {
+        include_bytes!("../../public/tray-rec-32.png").as_slice()
+    } else {
+        include_bytes!("../../public/tray-idle-32.png").as_slice()
+    };
+    let image = image::load_from_memory(bytes)?.to_rgba8();
+    let (width, height) = image.dimensions();
+    Ok(tray_icon::Icon::from_rgba(image.into_raw(), width, height)?)
+}
 pub struct App {
     hover: Option<(String, Instant, Option<Player>)>,
     updater: update::State,
@@ -149,7 +159,8 @@ pub struct App {
     pressed: Receiver<u32>,
     cues: Arc<std::sync::Mutex<HashMap<u32, audio::Cue>>>,
     failures: Vec<String>,
-    _tray: TrayIcon,
+    tray: TrayIcon,
+    tray_recording: bool,
     quit: bool,
     hidden: bool,
     game: String,
@@ -167,7 +178,7 @@ pub struct App {
     paints: u64,
 }
 impl App {
-    pub fn new(cc: &eframe::CreationContext, c: J, icon: egui::IconData) -> Result<Self> {
+    pub fn new(cc: &eframe::CreationContext, c: J) -> Result<Self> {
         language(&c);
         let ctx = &cc.egui_ctx;
         let mut v = egui::Visuals::dark();
@@ -194,12 +205,8 @@ impl App {
             menu.append(&MenuItem::with_id(id, label, true, None))?;
         }
         let tray = TrayIconBuilder::new()
-            .with_icon(tray_icon::Icon::from_rgba(
-                icon.rgba,
-                icon.width,
-                icon.height,
-            )?)
-            .with_tooltip("Clipper Rust")
+            .with_icon(tray_icon(false)?)
+            .with_tooltip("Clipper")
             .with_menu(Box::new(menu))
             .build()?;
         let (tx, rx) = unbounded();
@@ -275,7 +282,8 @@ impl App {
             manager,
             keys: vec![],
             failures: vec![],
-            _tray: tray,
+            tray,
+            tray_recording: false,
             quit: false,
             hidden: false,
             choices: vec![],
@@ -541,6 +549,24 @@ impl App {
             self.notify("Guardando grabación…")
         }
     }
+    fn update_tray(&mut self) {
+        let recording = self.long.is_some()
+            || self
+                .session
+                .iter()
+                .any(|s| s.wanted && s.feed.as_ref().is_some_and(|feed| feed.seconds() > 0.));
+        if self.tray_recording != recording {
+            if let Ok(icon) = tray_icon(recording) {
+                let _ = self.tray.set_icon(Some(icon));
+                let _ = self.tray.set_tooltip(Some(if recording {
+                    tr("Clipper · Grabando", "Clipper · Recording")
+                } else {
+                    "Clipper"
+                }));
+                self.tray_recording = recording;
+            }
+        }
+    }
     fn tick(&mut self, ctx: &egui::Context) {
         self.updater.poll();
         if self.bench {
@@ -552,6 +578,7 @@ impl App {
                 s.tick(&self.cfg)
             }
             self.helpers();
+            self.update_tray();
             if self.long.as_mut().is_some_and(|l| l.feed.dead()) {
                 self.finish();
                 self.notify("Se cortó la grabación. Recuperando archivo…")
@@ -1763,9 +1790,9 @@ unsafe extern "system" fn pulse(_: HWND, _: u32, _: usize, _: u32) {
     });
 }
 impl Host {
-    pub fn new(cc: &eframe::CreationContext, c: J, icon: egui::IconData) -> Result<Self> {
+    pub fn new(cc: &eframe::CreationContext, c: J) -> Result<Self> {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let app = Rc::new(RefCell::new(App::new(cc, c, icon)?));
+        let app = Rc::new(RefCell::new(App::new(cc, c)?));
         let RawWindowHandle::Win32(w) = cc.window_handle().unwrap().as_raw() else {
             bail!("Solo Windows")
         };

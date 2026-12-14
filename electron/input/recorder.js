@@ -86,10 +86,13 @@ async function readTrack(clip, clipsDir) {
 }
 async function install(context) {
   app = context.app; store = context.store
-  enabled = (await read(settingsFile()))?.enabled === true
+  const settings = await store.getSettings()
+  const legacy = await read(settingsFile())
+  enabled = settings.rustInputs ?? legacy?.enabled ?? true
   context.ipcMain.handle('inputs:status', () => status())
   context.ipcMain.handle('inputs:enable', async (_event, value) => {
     const next = value === true
+    await store.setInputEnabled(next)
     await write(settingsFile(), { enabled: next })
     enabled = next
     if (!enabled) { stop(); timeline.clear() }

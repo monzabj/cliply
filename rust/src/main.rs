@@ -183,7 +183,7 @@ fn run() -> Result<()> {
     eframe::run_native(
         "Clipper Rust",
         options,
-        Box::new(move |cc| Ok(Box::new(ui::Host::new(cc, c, icon)?))),
+        Box::new(move |cc| Ok(Box::new(ui::Host::new(cc, c)?))),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(())

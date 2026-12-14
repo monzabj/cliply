@@ -35,14 +35,14 @@ New-Item -ItemType Directory -Path "$library/.originals" | Out-Null
 Copy-Item "$library/video.mp4" "$library/.originals/clip1.mp4"
 $paths+=@("$dataDir/rust-settings.json","$library/video.inputs.json","$library/.originals/clip1.mp4")
 $before=(Get-FileHash -LiteralPath $paths).Hash -join ','
-$native = 'Clipper-Setup-2.4.0.exe'
-gh release download v2.4.0 -p $native -D $env:RUNNER_TEMP
-if ($LASTEXITCODE -or (Get-FileHash "$env:RUNNER_TEMP/$native").Hash -ne 'c3359a585d1763ce37993697121731f28c78e27390bc20c66e666262ea0591db') { throw 'Invalid native 2.4 installer' }
+$native = 'Clipper-Setup-2.4.1.exe'
+gh release download v2.4.1 -p $native -D $env:RUNNER_TEMP
+if ($LASTEXITCODE -or (Get-FileHash "$env:RUNNER_TEMP/$native").Hash -ne '4cd2d996f0afdb04b327c6d3003d0170f68fa4c82c829b037e5718684fddd814') { throw 'Invalid native 2.4 installer' }
 Install-ClipperBuild "$env:RUNNER_TEMP/$native"
 if ($before -ne ((Get-FileHash -LiteralPath $paths).Hash -join ',')) { throw '2.4 changed library or settings' }
 Install-ClipperBuild "dist/Clipper-Setup-$version.exe"
 if ($before -ne ((Get-FileHash -LiteralPath $paths).Hash -join ',')) { throw 'Changed library or settings' }
-foreach ($bin in 'Clipper.exe','ffmpeg.exe') {
-    if ((Get-FileHash "$homeDir/$bin").Hash -ne (Get-FileHash "rust/target/release/$bin").Hash) { throw "Wrong $bin" }
+if (!(Test-Path "$homeDir/resources/app.asar")) { throw 'Missing original desktop UI' }
+foreach ($file in 'electron/clipper_core.node', 'electron/input/InputWorker.exe', 'electron/audio/AudioWorker.exe', 'node_modules/ffmpeg-static/ffmpeg.exe') {
+    if (!(Test-Path "$homeDir/resources/app.asar.unpacked/$file")) { throw "Missing $file" }
 }
-if (Test-Path "$homeDir/resources/app.asar") { throw 'Old runtime left behind' }

@@ -96,7 +96,7 @@ jobs:
         with:
           cache: true
       - run: pnpm install --frozen-lockfile
-      - run: node scripts/build-core.cjs
+      - run: pnpm build:native
       - run: pnpm test
       - uses: actions/cache@v4
         with:
@@ -111,13 +111,19 @@ jobs:
           if (!(Test-Path "$env:SystemRoot/System32/mfreadwrite.dll")) {
             Install-WindowsFeature Server-Media-Foundation -ErrorAction Stop
           }
-      - name: Build native NSIS installer
+      - name: Build portable Rust edition
         shell: pwsh
         run: |
           rustup update stable --no-self-update
           if ($LASTEXITCODE) { throw 'Could not update Rust' }
-          ./rust/package.ps1
-      - name: Upgrade a disposable 2.2 installation
+          ./rust/package.ps1 -Portable
+      - name: Build original desktop UI and NSIS installer
+        run: |
+          pnpm build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm exec electron-builder --win nsis --x64 --publish never
+          exit $LASTEXITCODE
+      - name: Verify upgrades on a clean Windows runner
         shell: pwsh
         timeout-minutes: 5
         env:
@@ -132,7 +138,7 @@ jobs:
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid release version: $version" }
           $tag = "v$version"
           $setup = "Clipper-Setup-$version.exe"
-          $assets = @("dist/$setup", "dist/$setup.blockmap", 'dist/latest.yml')
+          $assets = @("dist/$setup", "dist/$setup.blockmap", 'dist/latest.yml', "dist/Clipper-Rust-$version-win-x64.zip")
           foreach ($asset in $assets) {
             if ((Get-Item -LiteralPath $asset).Length -eq 0) { throw "Empty release asset: $asset" }
           }

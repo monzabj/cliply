@@ -1,5 +1,5 @@
 # PowerShell 7, Windows x64
-param([string]$FFmpegDir = "node_modules/ffmpeg-static")
+param([string]$FFmpegDir = "node_modules/ffmpeg-static", [switch]$Portable)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
@@ -18,7 +18,7 @@ if ($LASTEXITCODE) { throw "Native build failed" }
 $name = "Clipper-Rust-$version-win-x64"
 New-Item -ItemType Directory -Force -Path dist | Out-Null
 $files = @("$bin/Clipper.exe","$bin/ffmpeg.exe","$FFmpegDir/ffmpeg.exe.LICENSE","$FFmpegDir/ffmpeg.exe.README","rust/README.md")
-if ($version -notlike '*-beta.*') {
+if (!$Portable -and $version -notlike '*-beta.*') {
     $dir = Join-Path $PWD "dist/native-$version"
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     Copy-Item -LiteralPath $files -Destination $dir -Force
