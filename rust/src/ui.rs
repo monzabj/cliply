@@ -69,6 +69,7 @@ struct Long {
     markers: Vec<J>,
 }
 pub struct App {
+    updater: update::State,
     gpu: Arc<video::Pipeline>,
     cfg: J,
     base: PathBuf,
@@ -169,6 +170,7 @@ impl App {
             .map(|s| Session::new(s, &c))
             .collect();
         let mut a = Self {
+            updater: update::State::start(),
             gpu: Arc::new(unsafe { video::Pipeline::new(cc.gl.as_ref().context("OpenGL")?)? }),
             cfg: c,
             base,
@@ -429,6 +431,7 @@ impl App {
         }
     }
     fn tick(&mut self, ctx: &egui::Context) {
+        self.updater.poll();
         if self.bench {
             self.benchmark(ctx)
         }
@@ -1015,6 +1018,10 @@ impl App {
             ui.weak("Dejá los campos vacíos para usar solo botones. Ejemplo   Ctrl+F11");
             ui.separator();
             ui.label(format!("Clipper · Rust   {}", env!("CARGO_PKG_VERSION")));
+            if self.updater.show(ui, !pending() && self.long.is_none()) {
+                self.quit = true;
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close)
+            }
             ui.hyperlink_to(
                 "Versiones en GitHub",
                 "https://github.com/monzabj/cliply/releases",
@@ -1191,7 +1198,10 @@ unsafe extern "system" fn pulse(_: HWND, _: u32, _: usize, _: u32) {
         if hidden && !a.hidden {
             let _ = ShowWindow(hwnd, SW_SHOW);
         }
-        if a.quit || !a.hidden && hidden || a.bench && a.player.is_some() {
+        if a.quit
+            || !a.hidden && hidden
+            || a.bench && a.player.as_ref().is_some_and(|p| p.needs_paint())
+        {
             let _ = PostMessageW(Some(hwnd), WM_PAINT, WPARAM(0), LPARAM(0));
         }
     });
@@ -1305,7 +1315,16 @@ impl eframe::App for App {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Clipper").size(21.).strong().color(GOLD));
                     for (i, name) in ["Clips", "Captura", "Ajustes"].iter().enumerate() {
-                        if ui.selectable_value(&mut self.tab, i, *name).clicked() {
+                        let title = if i == 2
+                            && matches!(
+                                self.updater,
+                                update::State::Available(_) | update::State::Ready(_)
+                            ) {
+                            "Ajustes · Actualización"
+                        } else {
+                            *name
+                        };
+                        if ui.selectable_value(&mut self.tab, i, title).clicked() {
                             if i == 1 {
                                 self.refresh()
                             }
@@ -1564,7 +1583,11 @@ fn viewer(
     }
     if !p.shot && !busy {
         egui::TopBottomPanel::bottom("playback").show(ctx, |ui| {
-            let mut seek = None;
+            let mut seek = if !p.full && ctx.screen_rect().height() > 580. {
+                p.strip(ui)
+            } else {
+                None
+            };
             ui.horizontal(|ui| {
                 if ui
                     .button(if p.playing { "Pausa" } else { "Play" })

@@ -113,6 +113,10 @@ fn listen(
     Ok(())
 }
 pub struct Player {
+    strip: Option<Receiver<egui::ColorImage>>,
+    film: Option<egui::TextureHandle>,
+    audio_pending: bool,
+    last_draw: Instant,
     direct: Option<direct::Direct>,
     pub renamed: bool,
     pub row: J,
@@ -175,11 +179,11 @@ impl Player {
             .clamp(left, dur);
         let mut p = Self {
             renamed: false,
-            direct: if !shot
-                && path.extension().is_some_and(|e| e == "mp4")
-                && !map.show
-                && !r["micFile"].is_string()
-            {
+            strip: None,
+            film: None,
+            audio_pending: false,
+            last_draw: Instant::now(),
+            direct: if !shot && path.extension().is_some_and(|e| e == "mp4") && !map.show {
                 ui::parent().and_then(|w| direct::Direct::open(&path, w).ok())
             } else {
                 None
@@ -222,16 +226,23 @@ impl Player {
         self.pos = self.from;
         self.future = None;
         self.start = Instant::now();
-        if self.map.show
-            || level(&self.row["mix"], "game", "gameMuted") != 1.
-            || items(&self.row["audioApps"])
-                .iter()
-                .any(|a| level(&self.row["mix"]["apps"][txt(a, "id")], "volume", "muted") != 1.)
-        {
-            self.direct = None;
+        self.audio_pending = false;
+        if self.map.show {
+            self.direct = None
         }
         if let Some(d) = &mut self.direct {
-            d.seek(self.pos, self.playing, self.speed, self.volume);
+            let mix = self.row["micFile"].is_string()
+                || level(&self.row["mix"], "game", "gameMuted") != 1.
+                || items(&self.row["audioApps"]).iter().any(|a| {
+                    level(&self.row["mix"]["apps"][txt(a, "id")], "volume", "muted") != 1.
+                });
+            self.audio_pending = mix && play;
+            d.seek(
+                self.pos,
+                self.playing,
+                self.speed,
+                if mix { 0. } else { self.volume },
+            );
             return;
         }
         let (tx, rx) = bounded(3);
@@ -240,7 +251,6 @@ impl Player {
         let src = self.src.clone();
         let [w, h] = self.size;
         let offset = self.from;
-        let speed = self.speed;
         let shot = self.shot;
         thread::spawn(move || {
             if !shot && video::decode(&src, offset, [w, h], play, &stop, &tx).is_ok() {
@@ -275,7 +285,13 @@ impl Player {
             let _ = child.wait();
         });
         if play {
-            let begin = self.start;
+            self.listen(offset)
+        }
+    }
+    fn listen(&self, offset: f64) {
+        let speed = self.speed;
+        {
+            let begin = Instant::now();
             let stop = self.stop.clone();
             if let Ok(mut layers) = layers(&self.base, &self.row, &self.src) {
                 for (_, v) in &mut layers {
@@ -316,14 +332,26 @@ impl Player {
             ctx.request_repaint_after(Duration::from_millis(8))
         }
     }
+    pub fn needs_paint(&self) -> bool {
+        self.direct.is_none() || self.last_draw.elapsed() >= Duration::from_millis(280)
+    }
     pub fn draw(&mut self, ui: &mut egui::Ui, area: egui::Rect, gpu: &Arc<video::Pipeline>) {
         let sz = egui::vec2(self.aspect, 1.);
         let sz = sz * (area.width() / sz.x).min(area.height() / sz.y);
         let rect = egui::Rect::from_center_size(area.center(), sz);
         if let Some(d) = &mut self.direct {
-            ui.ctx().request_repaint_after(Duration::from_millis(80));
+            self.last_draw = Instant::now();
+            if self.playing {
+                ui.ctx().request_repaint_after(Duration::from_secs_f64(
+                    (self.right - self.pos).clamp(0.016, 0.28),
+                ));
+            }
             match d.present(rect, ui.ctx().pixels_per_point()) {
                 Ok(Some((pos, count, dropped))) => {
+                    if self.audio_pending && pos >= self.from - 0.05 && pos <= self.from + 0.8 {
+                        self.audio_pending = false;
+                        self.listen(pos)
+                    }
                     self.count = count;
                     self.dropped = dropped;
                     self.pos = pos;
@@ -376,6 +404,77 @@ impl Player {
             self.map.prefs["y"] =
                 json!(((y as f32 + d.y) / (sz.y - h as f32).max(1.)).clamp(0., 1.));
         }
+    }
+    pub fn strip(&mut self, ui: &mut egui::Ui) -> Option<f64> {
+        if self.strip.is_none() && self.film.is_none() {
+            let path = self.src.clone();
+            let duration = self.dur;
+            let (tx, rx) = bounded(1);
+            self.strip = Some(rx);
+            thread::spawn(move || {
+                let mut cmd = ff();
+                cmd.args(["-threads", "2"]);
+                if duration > 10. {
+                    cmd.args(["-skip_frame", "nokey"]);
+                }
+                let filter=format!("fps=12/{:.4}:round=up,scale=128:72:force_original_aspect_ratio=decrease,pad=128:72:(ow-iw)/2:(oh-ih)/2,tile=12x1",duration.max(0.1));
+                if let Ok(out) = cmd
+                    .arg("-i")
+                    .arg(path)
+                    .args([
+                        "-an",
+                        "-filter_threads",
+                        "1",
+                        "-vf",
+                        &filter,
+                        "-frames:v",
+                        "1",
+                        "-pix_fmt",
+                        "rgb24",
+                        "-f",
+                        "rawvideo",
+                        "pipe:1",
+                    ])
+                    .output()
+                {
+                    if out.stdout.len() == 1536 * 72 * 3 {
+                        let _ = tx.send(egui::ColorImage::from_rgb([1536, 72], &out.stdout));
+                    }
+                }
+            });
+        }
+        if let Some(im) = self.strip.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.film = Some(ui.ctx().load_texture("timeline", im, Default::default()));
+            self.strip = None;
+        }
+        let (rect, res) = ui.allocate_exact_size(
+            egui::vec2(
+                ui.available_width(),
+                (ui.available_width() / 21.33).clamp(22., 54.),
+            ),
+            egui::Sense::click_and_drag(),
+        );
+        if let Some(tex) = &self.film {
+            ui.painter().image(
+                tex.id(),
+                rect,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                C::WHITE,
+            );
+        }
+        let x = |t: f64| rect.left() + rect.width() * (t / self.dur.max(0.001)) as f32;
+        for (a, b) in [(rect.left(), x(self.left)), (x(self.right), rect.right())] {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(egui::pos2(a, rect.top()), egui::pos2(b, rect.bottom())),
+                0.,
+                C::from_black_alpha(175),
+            );
+        }
+        ui.painter()
+            .vline(x(self.pos), rect.y_range(), (2., C::GOLD));
+        res.interact_pointer_pos()
+            .filter(|_| res.clicked() || res.drag_stopped())
+            .map(|p| ((p.x - rect.left()) / rect.width()).clamp(0., 1.) as f64 * self.dur)
     }
     pub fn invalidate(&mut self) {
         self.last = usize::MAX;

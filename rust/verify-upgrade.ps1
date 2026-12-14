@@ -1,0 +1,32 @@
+# Run only on a disposable, empty Windows runner.
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a clean GitHub runner' }
+$homeDir = Join-Path $env:LOCALAPPDATA 'Programs/Clipper'
+$dataDir = Join-Path $env:APPDATA 'Clipper'
+if ((Test-Path $homeDir) -or (Test-Path $dataDir)) { throw 'Profile already present' }
+function Install-ClipperBuild([string]$file) {
+    $proc = Start-Process -WindowStyle Hidden -FilePath (Resolve-Path $file).Path -ArgumentList '/S' -Wait -PassThru
+    if ($proc.ExitCode -ne 0 -or !(Test-Path "$homeDir/Clipper.exe")) { throw "Install failed for $file" }
+}
+$version=(Get-Content package.json -Raw | ConvertFrom-Json).version
+$old='Clipper-Setup-2.2.0.exe'
+gh release download v2.2.0 -p $old -D $env:RUNNER_TEMP
+if ($LASTEXITCODE) { throw 'Missing legacy installer' }
+$expected = gh api repos/monzabj/cliply/releases/tags/v2.2.0 --jq '.assets[]|select(.name=="Clipper-Setup-2.2.0.exe").digest'
+if ($LASTEXITCODE -or $expected -ne "sha256:$((Get-FileHash "$env:RUNNER_TEMP/$old").Hash)") { throw 'Legacy asset verification failed' }
+Install-ClipperBuild "$env:RUNNER_TEMP/$old"
+if (!(Test-Path "$homeDir/resources/app.asar")) { throw 'Missing classic installation' }
+New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+$library=New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/Clips de prueba"
+@{clipsDir=$library.FullName;fps=60} | ConvertTo-Json | Set-Content "$dataDir/settings.json"
+'[{"id":"clip1","fileName":"video.mp4","title":"Prueba"}]' | Set-Content "$library/index.json"
+& "$PWD/node_modules/ffmpeg-static/ffmpeg.exe" -v error -f lavfi -i 'color=black:s=320x180:d=1' "$library/video.mp4"
+if ($LASTEXITCODE) { throw 'Test clip creation failed' }
+$paths=@("$dataDir/settings.json","$library/index.json","$library/video.mp4")
+$before=(Get-FileHash -LiteralPath $paths).Hash -join ','
+Install-ClipperBuild "dist/Clipper-Setup-$version.exe"
+if ($before -ne ((Get-FileHash -LiteralPath $paths).Hash -join ',')) { throw 'Changed library or settings' }
+foreach ($bin in 'Clipper.exe','ffmpeg.exe') {
+    if ((Get-FileHash "$homeDir/$bin").Hash -ne (Get-FileHash "rust/target/release/$bin").Hash) { throw "Wrong $bin" }
+}
+if (Test-Path "$homeDir/resources/app.asar") { throw 'Old runtime left behind' }

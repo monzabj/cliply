@@ -98,7 +98,31 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: node scripts/build-core.cjs
       - run: pnpm test
-      - run: pnpm electron:build:win --publish never
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            rust/target
+          key: desktop-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: desktop-${{ runner.os }}-
+      - name: Ensure Windows media support
+        shell: powershell
+        run: |
+          if (!(Test-Path "$env:SystemRoot/System32/mfreadwrite.dll")) {
+            Install-WindowsFeature Server-Media-Foundation -ErrorAction Stop
+          }
+      - name: Build native NSIS installer
+        shell: pwsh
+        run: |
+          rustup update stable --no-self-update
+          if ($LASTEXITCODE) { throw 'Could not update Rust' }
+          ./rust/package.ps1
+      - name: Upgrade a disposable 2.2 installation
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./rust/verify-upgrade.ps1
       - name: Verify Windows artifacts and publish
         shell: pwsh
         env:
@@ -127,7 +151,7 @@ jobs:
           if ([version]$version -le [version]($latest.Substring(1))) {
             throw "$tag must be newer than $latest"
           }
-          gh release create $tag @assets --target $env:GITHUB_SHA --title "Clipper $version" --latest --generate-notes --notes-start-tag $latest
+          gh release create $tag @assets --target $env:GITHUB_SHA --title "Clipper $version" --latest --notes-file rust/RELEASE.md
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $published = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq .tag_name
           if ($LASTEXITCODE -or $published -ne $tag) { throw "Latest release is not $tag" }

@@ -27,6 +27,7 @@ mod player;
 #[cfg(test)]
 mod tests;
 mod ui;
+mod update;
 mod video;
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -136,7 +137,7 @@ fn guard_profile() -> Result<()> {
         }
         let _ = CloseHandle(snap);
     }
-    ensure!(!other,"Cerrá Clipper desde la bandeja antes de abrir la beta para evitar cambios simultáneos en la biblioteca.");
+    ensure!(!other,"Cerrá Clipper desde la bandeja antes de abrir la nueva versión para evitar cambios simultáneos en la biblioteca.");
     Ok(())
 }
 fn run() -> Result<()> {
@@ -157,7 +158,7 @@ fn run() -> Result<()> {
         rgba: icon.into_raw(),
     };
     let options = eframe::NativeOptions {
-        vsync: false,
+        vsync: true,
         viewport: egui::ViewportBuilder::default()
             .with_title("Clipper · Rust")
             .with_icon(icon.clone())
