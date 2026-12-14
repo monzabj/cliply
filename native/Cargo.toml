@@ -7,6 +7,10 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+default = ["node"]
+node = []
+
 [dependencies]
 napi = { version = "2", default-features = false, features = ["napi6", "dyn-symbols"] }
 napi-derive = "2"

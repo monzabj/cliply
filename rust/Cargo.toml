@@ -1,0 +1,45 @@
+[package]
+name = "clipper-desktop"
+version = "2.3.0-beta.1"
+edition = "2021"
+publish = false
+default-run = "Clipper"
+
+[[bin]]
+name = "Clipper"
+path = "src/main.rs"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("node"))'] }
+
+[dependencies]
+windows-core = "0.62"
+sha1 = "0.10"
+raw-window-handle = "0.6"
+hidapi = "2"
+font8x8 = "0.3"
+imageproc = {version="0.25", default-features=false}
+eframe = { version = "0.31", default-features = false, features = ["glow","default_fonts"] }
+rfd = "0.15"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico"] }
+serde_json = "1"
+chrono = "0.4"
+anyhow = "1"
+tempfile = "3"
+wasapi = "0.28"
+rodio = { version = "0.20", default-features = false, features = ["wav"] }
+arboard = { version = "3", features = ["image-data"] }
+trash = "5"
+crossbeam-channel = "0.5"
+tray-icon = "0.20"
+global-hotkey = "0.7"
+windows = { version = "0.62", features = [
+ "Win32_Media_MediaFoundation","Win32_System_Com_StructuredStorage","Win32_System_Variant","Win32_System_Ole",
+ "Win32_Graphics_Dxgi_Common","Win32_Graphics_Gdi","Win32_UI_WindowsAndMessaging",
+ "Win32_System_Threading","Win32_Storage_FileSystem","Win32_UI_Input_XboxController",
+ "Win32_System_Diagnostics_ToolHelp","Win32_System_ProcessStatus","Win32_System_Performance",
+ "Win32_UI_Input_KeyboardAndMouse","Win32_UI_Shell","Win32_System_DataExchange","Win32_System_Memory","Win32_System_Com"
+] }
+
+[profile.release]
+strip = true

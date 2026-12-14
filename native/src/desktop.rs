@@ -1,3 +1,4 @@
+#[cfg(feature = "node")]
 use napi_derive::napi;
 use std::{mem::size_of, path::Path, ptr};
 use windows::{
@@ -16,7 +17,8 @@ fn text(units: &[u16]) -> String {
     String::from_utf16_lossy(&units[..end])
 }
 
-#[napi(object)]
+#[cfg_attr(feature = "node", napi(object))]
+#[derive(Clone, Debug)]
 pub struct Monitor {
     pub device_path: String,
     pub label: String,
@@ -88,7 +90,7 @@ unsafe extern "system" fn visit(handle: HMONITOR, _: HDC, _: *mut RECT, context:
     BOOL(1)
 }
 
-#[napi]
+#[cfg_attr(feature = "node", napi)]
 pub fn monitors() -> Vec<Monitor> {
     let mut state = Enumeration {
         outputs: outputs(),
@@ -149,7 +151,7 @@ fn description(path: PCWSTR) -> Option<String> {
     }
 }
 
-#[napi]
+#[cfg_attr(feature = "node", napi)]
 pub fn foreground(last_pid: u32) -> Option<String> {
     unsafe {
         let hwnd = GetForegroundWindow();

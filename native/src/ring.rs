@@ -1,4 +1,6 @@
+#[cfg(feature = "node")]
 use napi::{bindgen_prelude::AsyncTask, Env, Error, Result, Task};
+#[cfg(feature = "node")]
 use napi_derive::napi;
 use std::{
     fs::{self, File},
@@ -6,7 +8,7 @@ use std::{
     path::PathBuf,
 };
 
-#[napi(object)]
+#[cfg_attr(feature = "node", napi(object))]
 pub struct Slice {
     pub v_rel: f64,
     pub dur: f64,
@@ -14,19 +16,28 @@ pub struct Slice {
 }
 
 pub struct Cut {
-    directory: PathBuf,
-    destination: PathBuf,
-    wrap: u32,
-    offset: f64,
-    end: f64,
-    duration: f64,
+    pub directory: PathBuf,
+    pub destination: PathBuf,
+    pub wrap: u32,
+    pub offset: f64,
+    pub end: f64,
+    pub duration: f64,
 }
 
+#[cfg(feature = "node")]
 impl Task for Cut {
     type Output = Slice;
     type JsValue = Slice;
 
     fn compute(&mut self) -> Result<Slice> {
+        self.stream().map_err(|e| Error::from_reason(e.to_string()))
+    }
+    fn resolve(&mut self, _: Env, output: Slice) -> Result<Slice> {
+        Ok(output)
+    }
+}
+impl Cut {
+    pub fn stream(&self) -> std::io::Result<Slice> {
         let csv = fs::read_to_string(self.directory.join("list.csv")).or_else(|error| {
             if error.kind() == std::io::ErrorKind::NotFound && self.end <= 2.0 {
                 Ok(String::new())
@@ -38,7 +49,7 @@ impl Task for Cut {
         let mut next = 0;
         let mut last_end = 0.0;
         let mut selected = Vec::new();
-        let invalid = || Error::from_reason("Índice de captura incompleto");
+        let invalid = || std::io::Error::other("Índice de captura incompleto");
         for row in csv.lines().filter(|line| !line.is_empty()) {
             let mut fields = row.split(',');
             let name = fields.next().ok_or_else(invalid)?;
@@ -95,11 +106,9 @@ impl Task for Cut {
             start_wall: self.offset + keyframe * 1000.0,
         })
     }
-    fn resolve(&mut self, _: Env, output: Slice) -> Result<Slice> {
-        Ok(output)
-    }
 }
 
+#[cfg(feature = "node")]
 #[napi]
 pub fn cut_ring(
     directory: String,

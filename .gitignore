@@ -26,3 +26,4 @@ node_modules
 /.test-artifacts/
 /native/target/
 /electron/clipper_core.node
+/rust/target/

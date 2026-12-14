@@ -11,8 +11,76 @@ on:
 concurrency: clipper-windows-release
 
 jobs:
-  release:
+  channel:
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: version
+        run: echo "version=$(jq -er .version package.json)" >> "$GITHUB_OUTPUT"
+
+  rust-beta:
+    needs: channel
+    if: contains(needs.channel.outputs.version, '-beta.')
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            rust/target
+          key: desktop-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+      - name: Ensure Windows media support
+        shell: powershell
+        run: |
+          if (!(Test-Path "$env:SystemRoot/System32/mfreadwrite.dll")) {
+            Install-WindowsFeature Server-Media-Foundation -ErrorAction Stop
+          }
+      - name: Package native Windows beta
+        shell: pwsh
+        run: |
+          rustup update stable --no-self-update
+          if ($LASTEXITCODE) { throw 'Could not update Rust' }
+          $url = 'https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1'
+          $bin = New-Item -Type Directory -Path "$env:RUNNER_TEMP/encoder"
+          Invoke-WebRequest "$url/ffmpeg-win32-x64.gz" -OutFile "$bin/ffmpeg.gz"
+          $gzip = [IO.Compression.GzipStream]::new([IO.File]::OpenRead("$bin/ffmpeg.gz"),[IO.Compression.CompressionMode]::Decompress)
+          $exe = [IO.File]::Create("$bin/ffmpeg.exe")
+          try { $gzip.CopyTo($exe) } finally { $exe.Dispose(); $gzip.Dispose() }
+          foreach ($ext in 'LICENSE','README') {
+            Invoke-WebRequest "$url/win32-x64.$ext" -OutFile "$bin/ffmpeg.exe.$ext"
+          }
+          ./rust/package.ps1 -FFmpegDir $bin.FullName
+      - name: Publish portable prerelease only
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.channel.outputs.version }}
+        run: |
+          $tag = "v$env:VERSION"
+          $zip = "dist/Clipper-Rust-$env:VERSION-win-x64.zip"
+          gh release view $tag --json tagName 2>$null
+          if ($LASTEXITCODE -eq 0) { exit 0 }
+          gh release create $tag $zip --prerelease --target $env:GITHUB_SHA --title "Clipper Rust $env:VERSION" --notes-file rust/README.md
+          if ($LASTEXITCODE) { throw 'Could not create prerelease' }
+          $pre = gh release view $tag --json isPrerelease --jq .isPrerelease
+          if ($pre -ne 'true') { throw 'Missing native prerelease' }
+
+  release:
+    needs: channel
+    if: "!contains(needs.channel.outputs.version, '-beta.')"
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
