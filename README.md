@@ -4,16 +4,16 @@ Local, ad-free game clipping for PC. Keeps a rolling buffer of your screen or a 
 
 [Download Clipper for Windows](https://github.com/monzabj/cliply/releases/download/installer/Clipper-Installer.exe). This installer downloads and verifies the latest stable version from GitHub. The same file works for a new installation and can update an existing one.
 
-## Windows 2.4
+## Windows releases
 
-The distributed Windows app uses the [native Rust desktop](rust/README.md). See the [release notes](rust/RELEASE.md) and [performance tests](rust/RESULTADOS.md). Build with PowerShell 7, Windows SDK and stable x64 Rust MSVC.
+The Windows installer ships the original Clipper interface. The [native Rust desktop](rust/README.md) is available as a portable ZIP on the same release. See the [release notes](rust/RELEASE.md). Both builds use the same library and prevent concurrent access to it.
 
 ```powershell
 pnpm install --frozen-lockfile
-./rust/package.ps1
+./rust/package.ps1 -Portable
 ```
 
-## Run the classic desktop app
+## Run the original desktop app
 
 Windows development requires the stable x64 Rust MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. `pnpm build:native` builds the Rust module and both Windows helpers. Run it before `pnpm test` on a fresh checkout. Desktop builds and `pnpm electron:dev` include this step. End users only need the installer.
 
@@ -22,7 +22,7 @@ pnpm install
 pnpm electron:dev        # Next.js dev server + Electron window with HMR
 ```
 
-## Build a classic development installer
+## Build the Windows installer
 
 ```bash
 pnpm electron:build:win  # -> dist/Clipper-Setup-x.y.z.exe, its .blockmap and latest.yml
@@ -42,7 +42,7 @@ Build it with `pnpm build:online-installer` when its own code changes. Run
 `dist/Clipper-Installer.exe --verify-download` to test the real download and
 SHA-256 check without running setup.
 
-## Classic 2.2 architecture
+## Original desktop architecture
 
 The Windows build uses a Rust Node-API module in `native/` for physical monitor discovery, DXGI output matching, foreground process names, streaming clip assembly and multi-process PCM mixing. The shell and editor still use Electron and React. A native cut uses a 256 KiB copy buffer. If the native encoder stays unavailable for 20 seconds, Clipper tries Chromium for that same display. A stalled desktop MediaRecorder retries after 12 seconds without data. Closed auto-armed windows retry silently. New footage starts filling the buffer after reconnection.
 
