@@ -230,11 +230,20 @@ impl App {
                 ui,
                 tr("Códec de video", "Video codec"),
                 tr(
-                    "La captura prioriza la placa de video y vuelve a intentar si pierde la señal.",
-                    "Capture prefers the GPU and retries on signal loss.",
+                    "Automático usa H.264 y prioriza la GPU. VP9 usa más CPU y guarda WebM.",
+                    "Auto prefers GPU H.264. VP9 uses more CPU and saves WebM.",
                 ),
                 |ui| {
-                    ui.label("H.264 · Auto");
+                    if c["codec"].is_null() {
+                        c["codec"] = json!("auto");
+                    }
+                    for (v, name) in [
+                        ("vp9", "VP9"),
+                        ("h264", "H.264"),
+                        ("auto", tr("Automático", "Automatic")),
+                    ] {
+                        ui.selectable_value(&mut c["codec"], json!(v), name);
+                    }
                 },
             );
             ui.separator();

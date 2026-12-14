@@ -778,6 +778,7 @@ ui.heading(RichText::new("Clips").size(19.).strong());
         if self.sort == 2 {
             rows.sort_by_key(|r| std::cmp::Reverse(r["sizeBytes"].as_u64().unwrap_or(0)))
         }
+        let mut requested = None;
         let today = chrono::Local::now().date_naive();
         ui.add_space(6.);
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -818,10 +819,21 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                                 vec2(width, h),
                                 egui::Layout::top_down(egui::Align::Min),
                                 |ui| {
-                                    let (rect, resp) = ui.allocate_exact_size(
-                                        vec2(width, width * 0.5625),
-                                        egui::Sense::click(),
-                                    );
+                                    let (_, rect) = ui.allocate_space(vec2(width, width * 0.5625));
+                                    let resp = ui
+                                        .interact(
+                                            egui::Rect::from_min_size(
+                                                rect.min,
+                                                vec2(width, h - 6.),
+                                            ),
+                                            ui.make_persistent_id(("clip-card", &id)),
+                                            egui::Sense::click(),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if let Some(command) = card_menu(&resp, r["kind"] == "shot") {
+                                        requested = Some((command, (*r).clone()));
+                                    }
+
                                     let hover = ui.ctx().animate_bool(resp.id, resp.hovered());
                                     ui.painter().rect_filled(
                                         rect,
@@ -863,6 +875,9 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                                         }
                                     }
                                     if resp.hovered()
+                                        && !resp.secondary_clicked()
+                                        && !resp.context_menu_opened()
+                                        && !ui.ctx().is_context_menu_open()
                                         && r["kind"] != "shot"
                                         && self.selected.is_empty()
                                         && self.cfg["hoverPlayback"] != false
@@ -961,11 +976,12 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                                         egui::Label::new(RichText::new(txt(r, "title")).strong())
                                             .truncate(),
                                     );
-                                    ui.weak(format!(
+                                    let info = format!(
                                         "{}   ·   {:.1} MB",
                                         txt(&r["source"], "name"),
                                         r["sizeBytes"].as_f64().unwrap_or(0.) / 1e6
-                                    ));
+                                    );
+                                    ui.add(egui::Label::new(RichText::new(info).weak()).truncate());
                                 },
                             );
                         }
@@ -974,6 +990,11 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                 start = end;
             }
         });
+        if let Some((cmd, row)) = requested {
+            if let Err(e) = self.card_action(cmd, row) {
+                self.notify(format!("Error · {e}"))
+            }
+        }
         if !previewing {
             self.hover = None
         }
@@ -993,8 +1014,18 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                 }
             }
         });
-        ui.label(tr("Los atajos de cada pantalla quedan vinculados al dispositivo físico. Las ventanas cerradas se esperan en silencio.","Display shortcuts follow the physical device. Closed windows reconnect silently."));
         egui::ScrollArea::vertical().show(ui, |ui| {
+        if self.session.iter().all(|s| !s.config["source"].is_object()) {
+            egui::Frame::group(ui.style()).inner_margin(14).fill(SURF).show(ui,|ui|{
+                ui.strong(tr("Configurá tu primera captura","Set up your first capture"));
+                ui.label(tr("Elegí una pantalla o ventana abajo para iniciar el búfer. Vamos a guardar esta configuración y asignar el primer atajo disponible para los últimos 30 segundos.","Choose a screen or window below to start buffering. Your settings will be saved with the first available shortcut for the last 30 seconds."));
+                ui.label(txt(&self.cfg,"clipsDir"));folder_button(ui,&mut self.cfg["clipsDir"]);
+                check(ui,tr("Audio de la computadora","Computer audio"),&mut self.cfg["captureSystemAudio"]);
+                check(ui,tr("Micrófono","Microphone"),&mut self.cfg["captureMic"]);
+                check(ui,tr("Separar audio por aplicación","Separate app audio"),&mut self.cfg["captureAppAudio"]);
+            });
+        }
+        ui.label(tr("Los atajos de cada pantalla quedan vinculados al dispositivo físico. Las ventanas cerradas se esperan en silencio.","Display shortcuts follow the physical device. Closed windows reconnect silently."));
             self.source_cards(ui);
             ui.separator();
             ui.strong(tr("Fuentes configuradas", "Configured sources"));
@@ -1201,11 +1232,7 @@ ui.heading(RichText::new("Clips").size(19.).strong());
                 ),
                 &mut c["rustInputs"],
             );
-                        ui.weak(concat!(
-                "Mientras el búfer esté activo, se registran los botones del control y, ",
-                "con una ventana de pantalla completa al frente, las teclas y botones del mouse. ",
-                "El archivo .inputs.json queda junto al clip."
-            ));
+                        ui.weak(tr("Con el búfer activo se guardan botones del control. En pantalla completa también se guardan teclas, botones, movimiento y rueda del mouse en .inputs.json junto al clip.","While buffering, controller buttons are saved. In full screen, game keys, mouse buttons, motion and wheel are also saved in .inputs.json beside the clip."));
                         check(
                             ui,
                             tr("Sonido al guardar clips", "Clip sound"),
@@ -1446,6 +1473,89 @@ ui.heading(RichText::new("Clips").size(19.).strong());
 }
 fn key(s: &J, h: &str) -> J {
     json!({"id":format!("key-{}",now()),"sessionId":s["id"],"accelerator":h,"action":"clip","pinned":true,"target":s["source"],"durationSec":30})
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum CardAction {
+    Copy,
+    Reveal,
+    Trash,
+}
+fn card_menu(resp: &egui::Response, shot: bool) -> Option<CardAction> {
+    let mut action = None;
+    resp.context_menu(|ui| {
+        ui.set_min_width(196.);
+        ui.spacing_mut().interact_size.y = 29.;
+        let copy = if shot {
+            tr("\u{e8c8}   Copiar archivo", "\u{e8c8}   Copy file")
+        } else {
+            tr("\u{e8c8}   Copiar clip", "\u{e8c8}   Copy clip")
+        };
+        if ui.button(copy).clicked() {
+            action = Some(CardAction::Copy);
+        }
+        if ui
+            .button(tr(
+                "\u{e8b7}   Abrir ubicación del archivo",
+                "\u{e8b7}   Open file location",
+            ))
+            .clicked()
+        {
+            action = Some(CardAction::Reveal);
+        }
+        ui.separator();
+        if ui
+            .button(
+                RichText::new(tr("\u{e74d}   Borrar…", "\u{e74d}   Delete…"))
+                    .color(C::from_rgb(255, 102, 102)),
+            )
+            .clicked()
+        {
+            action = Some(CardAction::Trash);
+        }
+        if action.is_some() {
+            ui.close_menu();
+        }
+    });
+    action
+}
+fn copy_clip(path: &Path) -> Result<()> {
+    ensure!(path.is_file(), "El archivo ya no está disponible");
+    arboard::Clipboard::new()?.set().file_list(&[path])?;
+    Ok(())
+}
+impl App {
+    fn card_action(&mut self, action: CardAction, row: J) -> Result<()> {
+        self.hover = None;
+        let path = file(&self.base, &row, "fileName")?;
+        match action {
+            CardAction::Copy => {
+                copy_clip(&path)?;
+                self.notify(tr("Archivo copiado", "File copied"));
+            }
+            CardAction::Reveal => {
+                ensure!(path.is_file(), "El archivo ya no está disponible");
+                reveal(&path, true)
+            }
+            CardAction::Trash => {
+                let name = txt(&row, "fileName");
+                if confirm(&format!(
+                    "{}\n\n{name}",
+                    tr(
+                        "¿Mover este archivo y sus pistas a la papelera?",
+                        "Move this file and its tracks to the Recycle Bin?"
+                    )
+                )) {
+                    self.selected.remove(txt(&row, "id"));
+                    let base = self.base.clone();
+                    job(self.tx.clone(), move || {
+                        transfer(&base, &row, None, true)?;
+                        Ok(tr("Movido a la papelera", "Moved to Recycle Bin").into())
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
 }
 fn reveal(p: &Path, select: bool) {
     let mut cmd = Command::new("explorer.exe");
@@ -1828,69 +1938,127 @@ fn viewer(
                                 }
                             }
                         });
-                        if p.map.track.is_object() {
-                            ui.horizontal_wrapped(|ui| {
-                                if p.map.show {
-                                    let old = p.map.prefs.clone();
-                                    let mut rgb = p.map.tint();
-                                    let m = &mut p.map.prefs;
-                                    select(
-                                        ui,
-                                        "tipo",
-                                        &mut m["mode"],
-                                        &[
-                                            ("auto", tr("Automático", "Automatic")),
-                                            ("pad", tr("Control", "Controller")),
-                                            ("kbm", tr("Teclado", "Keyboard")),
-                                        ],
-                                    );
-                                    select(
-                                        ui,
-                                        "estilo",
-                                        &mut m["skin"],
-                                        &[
-                                            ("basic", tr("Clásico", "Classic")),
-                                            ("ps", "PS5"),
-                                            ("xbox", "Xbox"),
-                                        ],
-                                    );
-                                    select(
-                                        ui,
-                                        "teclado",
-                                        &mut m["keyboard"],
-                                        &[
-                                            ("compact", "WASD"),
-                                            ("gaming", tr("Ampliado", "Extended")),
-                                            ("sixty", "60%"),
-                                            ("full", tr("Completo", "Full")),
-                                        ],
-                                    );
-                                    let mut scale = m["scale"].as_f64().unwrap_or(40.);
-                                    if ui
-                                        .add(egui::Slider::new(&mut scale, 10.0..=100.).suffix("%"))
-                                        .changed()
-                                    {
-                                        m["scale"] = json!(scale)
-                                    }
-                                    if ui.color_edit_button_srgb(&mut rgb).changed() {
-                                        m["color"] = json!(format!(
-                                            "#{:02x}{:02x}{:02x}",
-                                            rgb[0], rgb[1], rgb[2]
-                                        ))
-                                    }
-                                    for (x, t) in
-                                        [(0., tr("Izq.", "Left")), (1., tr("Der.", "Right"))]
-                                    {
-                                        if ui.button(t).clicked() {
-                                            m["x"] = json!(x);
+                        if p.map.track.is_object() && p.map.show {
+                            egui::ScrollArea::horizontal()
+                                .id_salt("input-controls")
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let old = p.map.prefs.clone();
+                                        let mut rgb = p.map.tint();
+                                        let m = &mut p.map.prefs;
+                                        select(
+                                            ui,
+                                            "tipo",
+                                            &mut m["mode"],
+                                            &[
+                                                ("auto", tr("Automático", "Automatic")),
+                                                ("pad", tr("Control", "Controller")),
+                                                ("kbm", tr("Teclado", "Keyboard")),
+                                            ],
+                                        );
+                                        if m["mode"] != "kbm" {
+                                            select(
+                                                ui,
+                                                "estilo",
+                                                &mut m["skin"],
+                                                &[
+                                                    ("basic", tr("Clásico", "Classic")),
+                                                    ("ps", "PS5"),
+                                                    ("xbox", "Xbox"),
+                                                ],
+                                            );
+                                        }
+                                        if m["mode"] != "pad" {
+                                            select(
+                                                ui,
+                                                "teclado",
+                                                &mut m["keyboard"],
+                                                &[
+                                                    ("compact", "WASD"),
+                                                    ("gaming", tr("Ampliado", "Extended")),
+                                                    ("sixty", "60%"),
+                                                    ("full", tr("Completo", "Full")),
+                                                ],
+                                            );
+                                        }
+                                        if p.controllers.len() > 1 && m["mode"] != "kbm" {
+                                            egui::ComboBox::from_id_salt("controller")
+                                                .width(94.)
+                                                .selected_text(if m["controller"] == "auto" {
+                                                    tr("Control auto", "Auto pad").to_owned()
+                                                } else {
+                                                    format!("Pad {}", txt(m, "controller"))
+                                                })
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(
+                                                        &mut m["controller"],
+                                                        json!("auto"),
+                                                        tr("Automático", "Automatic"),
+                                                    );
+                                                    for id in &p.controllers {
+                                                        ui.selectable_value(
+                                                            &mut m["controller"],
+                                                            json!(id.to_string()),
+                                                            format!("Pad {id}"),
+                                                        );
+                                                    }
+                                                });
+                                        }
+                                        let preset = m["preset"].clone();
+                                        select(
+                                            ui,
+                                            "position",
+                                            &mut m["preset"],
+                                            &[
+                                                ("left", tr("Abajo izq.", "Bottom left")),
+                                                ("right", tr("Abajo der.", "Bottom right")),
+                                                ("free", tr("Personalizada", "Custom")),
+                                            ],
+                                        );
+                                        if preset != m["preset"] && m["preset"] != "free" {
+                                            m["x"] =
+                                                json!(if m["preset"] == "right" { 1. } else { 0. });
                                             m["y"] = json!(1.);
                                         }
-                                    }
-                                    if old != p.map.prefs {
-                                        p.invalidate()
-                                    }
-                                }
-                            });
+                                        if compact {
+                                            ui.spacing_mut().slider_width = 70.;
+                                        } else {
+                                            ui.label(tr("Tamaño", "Size"));
+                                        }
+                                        let mut scale = m["scale"].as_f64().unwrap_or(40.);
+                                        if ui
+                                            .add(
+                                                egui::Slider::new(&mut scale, 10.0..=100.)
+                                                    .suffix("%"),
+                                            )
+                                            .changed()
+                                        {
+                                            m["scale"] = json!(scale)
+                                        }
+                                        if !compact {
+                                            ui.label(tr("Pulsación", "Highlight"));
+                                        }
+                                        if ui.color_edit_button_srgb(&mut rgb).changed() {
+                                            m["color"] = json!(format!(
+                                                "#{:02x}{:02x}{:02x}",
+                                                rgb[0], rgb[1], rgb[2]
+                                            ))
+                                        }
+                                        if ui
+                                            .button("↺")
+                                            .on_hover_text(tr(
+                                                "Volver al verde menta",
+                                                "Reset mint color",
+                                            ))
+                                            .clicked()
+                                        {
+                                            m["color"] = json!("#8cf5b5");
+                                        }
+                                        if old != p.map.prefs {
+                                            p.invalidate()
+                                        }
+                                    })
+                                });
                         }
                     }
                 });
@@ -1965,8 +2133,7 @@ fn viewer(
                             .button(tr("\u{e8c8}  Copiar archivo", "\u{e8c8}  Copy file"))
                             .clicked()
                         {
-                            let result = arboard::Clipboard::new()
-                                .and_then(|mut c| c.set().file_list(&[&path]));
+                            let result = copy_clip(&path);
                             let _ = tx.send(
                                 result
                                     .map(|_| tr("Archivo copiado", "File copied").into())
@@ -2156,4 +2323,63 @@ ui.weak(tr("Capas de audio","Audio layers"));ui.spacing_mut().slider_width=110.;
         .frame(egui::Frame::new().fill(C::BLACK))
         .show(ctx, |ui| p.draw(ui, ui.available_rect_before_wrap(), gpu));
     close
+}
+#[cfg(test)]
+#[test]
+fn card_right_click_dispatches_only_the_chosen_command() {
+    use egui::{pos2, Event, Modifiers, PointerButton, RawInput};
+    for (text, expected) in [
+        ("Copiar clip", CardAction::Copy),
+        ("Abrir ubicación", CardAction::Reveal),
+        ("Borrar", CardAction::Trash),
+    ] {
+        let ctx = egui::Context::default();
+        let frame = |pos: egui::Pos2, click: Option<(PointerButton, bool)>| {
+            let mut events = vec![Event::PointerMoved(pos)];
+            if let Some((button, pressed)) = click {
+                events.push(Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: Modifiers::default(),
+                });
+            }
+            let mut result = None;
+            let paint = ctx.run(
+                RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(pos2(0., 0.), vec2(900., 600.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let resp = ui.interact(
+                            egui::Rect::from_min_size(pos2(20., 20.), vec2(280., 200.)),
+                            ui.make_persistent_id("clip"),
+                            egui::Sense::click(),
+                        );
+                        result = card_menu(&resp, false);
+                    });
+                },
+            );
+            let target = paint.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text().contains(text) => {
+                    Some(t.pos + vec2(12., 7.))
+                }
+                _ => None,
+            });
+            (result, target)
+        };
+        let p = pos2(130., 140.);
+        frame(p, None);
+        assert_eq!(frame(p, Some((PointerButton::Secondary, true))).0, None);
+        assert_eq!(frame(p, Some((PointerButton::Secondary, false))).0, None);
+        let target = frame(p, None).1.expect("menu item");
+        frame(target, None);
+        assert_eq!(frame(target, Some((PointerButton::Primary, true))).0, None);
+        assert_eq!(
+            frame(target, Some((PointerButton::Primary, false))).0,
+            Some(expected)
+        );
+    }
 }

@@ -24,6 +24,17 @@ $library=New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/Clips de prueba"
 if ($LASTEXITCODE) { throw 'Test clip creation failed' }
 $paths=@("$dataDir/settings.json","$library/index.json","$library/video.mp4")
 $before=(Get-FileHash -LiteralPath $paths).Hash -join ','
+$previous = 'Clipper-Setup-2.3.0.exe'
+gh release download v2.3.0 -p $previous -D $env:RUNNER_TEMP
+if ($LASTEXITCODE -or (Get-FileHash "$env:RUNNER_TEMP/$previous").Hash -ne 'f7d54399c9b0b9131e4ece0a41df9e637be026b09441e5d9e3f854843a66033c') { throw 'Invalid native 2.3 installer' }
+Install-ClipperBuild "$env:RUNNER_TEMP/$previous"
+if ($before -ne ((Get-FileHash -LiteralPath $paths).Hash -join ',')) { throw '2.3 changed library or settings' }
+@{clipsDir=$library.FullName;fps=30;rustInputs=$false} | ConvertTo-Json | Set-Content "$dataDir/rust-settings.json"
+'{"frames":[]}' | Set-Content "$library/video.inputs.json"
+New-Item -ItemType Directory -Path "$library/.originals" | Out-Null
+Copy-Item "$library/video.mp4" "$library/.originals/clip1.mp4"
+$paths+=@("$dataDir/rust-settings.json","$library/video.inputs.json","$library/.originals/clip1.mp4")
+$before=(Get-FileHash -LiteralPath $paths).Hash -join ','
 Install-ClipperBuild "dist/Clipper-Setup-$version.exe"
 if ($before -ne ((Get-FileHash -LiteralPath $paths).Hash -join ',')) { throw 'Changed library or settings' }
 foreach ($bin in 'Clipper.exe','ffmpeg.exe') {

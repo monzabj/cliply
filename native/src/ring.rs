@@ -38,6 +38,7 @@ impl Task for Cut {
 }
 impl Cut {
     pub fn stream(&self) -> std::io::Result<Slice> {
+        let vp9 = self.destination.extension().is_some_and(|x| x == "ivf");
         let csv = fs::read_to_string(self.directory.join("list.csv")).or_else(|error| {
             if error.kind() == std::io::ErrorKind::NotFound && self.end <= 2.0 {
                 Ok(String::new())
@@ -55,7 +56,7 @@ impl Cut {
             let name = fields.next().ok_or_else(invalid)?;
             let index: u32 = name
                 .strip_prefix("seg")
-                .and_then(|n| n.strip_suffix(".ts"))
+                .and_then(|n| n.strip_suffix(if vp9 { ".ivf" } else { ".ts" }))
                 .and_then(|n| n.parse().ok())
                 .filter(|i| *i < self.wrap)
                 .ok_or_else(invalid)?;
@@ -82,6 +83,9 @@ impl Cut {
         let first = selected.first().ok_or_else(invalid)?.1;
         // FFmpeg is configured with a keyframe every half second.
         let keyframe = ((want.max(first) * 2.0 + 1e-6).floor() / 2.0).max(first);
+        if vp9 {
+            return self.ivf(&selected, keyframe);
+        }
         let mut output = File::create(&self.destination)?;
         let mut buffer = vec![0u8; 256 * 1024];
         for (index, _) in selected {
@@ -104,6 +108,76 @@ impl Cut {
             v_rel: keyframe - first,
             dur: self.end - keyframe,
             start_wall: self.offset + keyframe * 1000.0,
+        })
+    }
+    // IVF segments carry independent headers but share the clock of the encoder.
+    // Write complete frames only, rebased at the first requested keyframe.
+    fn ivf(&self, selected: &[(u32, f64)], key: f64) -> std::io::Result<Slice> {
+        use std::io::{BufReader, BufWriter, Seek, SeekFrom};
+        let invalid = || std::io::Error::other("Segmento VP9 incompleto");
+        let mut dst = BufWriter::new(File::create(&self.destination)?);
+        let mut first = None;
+        let mut count = 0u64;
+        let mut start = 0.;
+        let mut end = 0.;
+        let mut frame = Vec::new();
+        for &(index, _) in selected {
+            let file = File::open(self.directory.join(format!("seg{index:03}.ivf")))?;
+            let length = file.metadata()?.len();
+            let mut src = BufReader::new(file.take(length));
+            let mut header = [0; 32];
+            if src.read_exact(&mut header).is_err() {
+                break;
+            }
+            if &header[..4] != b"DKIF" || &header[8..12] != b"VP90" {
+                return Err(invalid());
+            }
+            let unit = u32::from_le_bytes(header[20..24].try_into().unwrap()) as f64
+                / u32::from_le_bytes(header[16..20].try_into().unwrap()) as f64;
+            if !unit.is_finite() || unit <= 0. {
+                return Err(invalid());
+            }
+            let mut h = [0; 12];
+            while src.read_exact(&mut h).is_ok() {
+                let pts = u64::from_le_bytes(h[4..].try_into().unwrap());
+                let t = pts as f64 * unit;
+                if t >= self.end {
+                    break;
+                }
+                let n = u32::from_le_bytes(h[..4].try_into().unwrap()) as usize;
+                if n == 0 || n > 64 * 1024 * 1024 {
+                    return Err(invalid());
+                }
+                frame.resize(n, 0);
+                if src.read_exact(&mut frame).is_err() {
+                    break;
+                }
+                if first.is_none() {
+                    if t + unit * 0.51 < key || frame[0] & 4 != 0 {
+                        continue;
+                    }
+                    dst.write_all(&header)?;
+                    start = t;
+                    first = Some(pts);
+                }
+                let rel = pts.checked_sub(first.unwrap()).ok_or_else(invalid)?;
+                h[4..].copy_from_slice(&rel.to_le_bytes());
+                dst.write_all(&h)?;
+                dst.write_all(&frame)?;
+                count += 1;
+                end = t + unit;
+            }
+        }
+        if count == 0 {
+            return Err(invalid());
+        }
+        dst.seek(SeekFrom::Start(24))?;
+        dst.write_all(&count.to_le_bytes())?;
+        dst.flush()?;
+        Ok(Slice {
+            v_rel: 0.,
+            dur: end - start,
+            start_wall: self.offset + start * 1000.,
         })
     }
 }

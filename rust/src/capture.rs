@@ -96,6 +96,72 @@ fn source(cmd: &mut Command, s: &J, fps: u64, gpu: bool) {
         ]);
     }
 }
+#[cfg(test)]
+#[test]
+fn vp9_buffer_and_recording() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let d = temp.path();
+    let mut cmd = ff();
+    cmd.args([
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=320x180:rate=30:duration=7",
+        "-c:v",
+        "libvpx-vp9",
+        "-deadline",
+        "realtime",
+        "-cpu-used",
+        "8",
+        "-lag-in-frames",
+        "0",
+        "-threads",
+        "3",
+        "-g",
+        "15",
+        "-force_key_frames",
+        "expr:gte(t,n_forced*0.5)",
+        "-f",
+        "segment",
+        "-segment_time",
+        "2",
+        "-segment_format",
+        "ivf",
+        "-segment_wrap",
+        "3",
+        "-segment_list_size",
+        "3",
+        "-segment_list",
+    ])
+    .arg(d.join("list.csv"))
+    .args(["-segment_list_type", "csv", "-reset_timestamps", "0"])
+    .arg(d.join("seg%03d.ivf"));
+    ff_run(&mut cmd)?;
+    let p = d.join("video.ivf");
+    let cut = ring::Cut {
+        directory: d.into(),
+        destination: p.clone(),
+        wrap: 3,
+        offset: 10.,
+        end: 6.8,
+        duration: 3.2,
+    }
+    .stream()?;
+    assert!((cut.start_wall - 3510.).abs() < 0.01);
+    assert!((cut.dur - 3.3).abs() < 0.04);
+    let row = finish(d, d, &p, "Sample", &J::Null, 0., cut.dur, None)?;
+    let clip = file(d, &row, "fileName")?;
+    assert_eq!(row["format"], "webm");
+    assert!((probe(&clip)?.0 - cut.dur).abs() < 0.1);
+    ff_run(
+        ff().args(["-xerror", "-i"])
+            .arg(&clip)
+            .args(["-f", "null", "-"]),
+    )?;
+    let long = finish(d, d, &clip, "Long", &J::Null, 0., cut.dur, Some(vec![]))?;
+    assert!(file(d, &long, "markerFile")?.is_file());
+    Ok(())
+}
 pub fn preview(s: &J) -> Option<egui::ColorImage> {
     let mut cmd = ff();
     source(&mut cmd, s, 10, false);
@@ -194,44 +260,64 @@ impl Feed {
         cmd.args(["-nostats", "-progress", "pipe:1", "-stats_period", "0.25"]);
         let gpu = live["idx"].is_number() && attempt < 4;
         source(&mut cmd, &live, fps, gpu);
-        let encoder = match attempt {
-            0 => "h264_nvenc",
-            1 => "h264_amf",
-            2 => "h264_qsv",
-            _ => "libx264",
+        let vp9 = c["codec"] == "vp9";
+        let encoder = if vp9 {
+            "libvpx-vp9"
+        } else {
+            match attempt {
+                0 => "h264_nvenc",
+                1 => "h264_amf",
+                2 => "h264_qsv",
+                _ => "libx264",
+            }
         };
         if !gpu {
             cmd.args(["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p"]);
-        } else if attempt == 3 {
+        } else if vp9 || attempt == 3 {
             cmd.args(["-vf", "hwdownload,format=bgra,format=yuv420p"]);
         } else if attempt == 2 {
             cmd.args(["-vf", "hwmap=derive_device=qsv,format=qsv"]);
         }
         cmd.args(["-c:v", encoder]);
-        match attempt {
-            0 => {
-                cmd.args([
-                    "-preset",
-                    "p4",
-                    "-tune",
-                    "hq",
-                    "-rc",
-                    "cbr",
-                    "-no-scenecut",
-                    "1",
-                ]);
-            }
-            1 => {}
-            2 => {}
-            _ => {
-                cmd.args([
-                    "-preset",
-                    "veryfast",
-                    "-tune",
-                    "zerolatency",
-                    "-threads",
-                    "4",
-                ]);
+        if vp9 {
+            cmd.args([
+                "-deadline",
+                "realtime",
+                "-cpu-used",
+                "8",
+                "-row-mt",
+                "1",
+                "-threads",
+                "4",
+                "-lag-in-frames",
+                "0",
+            ]);
+        } else {
+            match attempt {
+                0 => {
+                    cmd.args([
+                        "-preset",
+                        "p4",
+                        "-tune",
+                        "hq",
+                        "-rc",
+                        "cbr",
+                        "-no-scenecut",
+                        "1",
+                    ]);
+                }
+                1 => {}
+                2 => {}
+                _ => {
+                    cmd.args([
+                        "-preset",
+                        "veryfast",
+                        "-tune",
+                        "zerolatency",
+                        "-threads",
+                        "4",
+                    ]);
+                }
             }
         }
         cmd.args([
@@ -251,7 +337,10 @@ impl Feed {
             "1",
         ]);
         if continuous {
-            cmd.arg(dir.path().join("video.mkv"));
+            cmd.arg(
+                dir.path()
+                    .join(if vp9 { "video.webm" } else { "video.mkv" }),
+            );
         } else {
             cmd.args([
                 "-f",
@@ -259,7 +348,7 @@ impl Feed {
                 "-segment_time",
                 "2",
                 "-segment_format",
-                "mpegts",
+                if vp9 { "ivf" } else { "mpegts" },
                 "-segment_wrap",
                 &wrap.to_string(),
                 "-segment_list",
@@ -273,7 +362,10 @@ impl Feed {
                 "-reset_timestamps",
                 "0",
             ])
-            .arg(dir.path().join("seg%03d.ts"));
+            .arg(
+                dir.path()
+                    .join(if vp9 { "seg%03d.ivf" } else { "seg%03d.ts" }),
+            );
         }
         let mut child = cmd
             .stdout(Stdio::piped())
@@ -336,11 +428,12 @@ impl Feed {
             self.offset.clone(),
         );
         let mut src = self.source.clone();
+        let vp9 = self.encoder == "libvpx-vp9";
         let game = game();
         src["app"] = json!(game);
         job(tx, move || {
             let tmp = tempfile::tempdir()?;
-            let p = tmp.path().join("video.ts");
+            let p = tmp.path().join(if vp9 { "video.ivf" } else { "video.ts" });
             for _ in 0..20 {
                 if origin.load(Relaxed) + time.load(Acquire) >= when {
                     break;
@@ -389,7 +482,11 @@ impl Feed {
             }
             thread::sleep(Duration::from_millis(100));
         }
-        let p = self.dir.path().join("video.mkv");
+        let p = self.dir.path().join(if self.encoder == "libvpx-vp9" {
+            "video.webm"
+        } else {
+            "video.mkv"
+        });
         let result = probe(&p)
             .and_then(|(duration, _, _)| {
                 finish(
@@ -435,27 +532,36 @@ fn finish(
 ) -> Result<J> {
     fs::create_dir_all(d)?;
     let dir = p.parent().unwrap();
-    let dst = unique(d, name, "mp4");
+    let webm = p.extension().is_some_and(|e| e == "ivf" || e == "webm");
+    let ext = if webm { "webm" } else { "mp4" };
+    let dst = unique(d, name, ext);
     let mut cmd = ff();
     cmd.arg("-ss").arg(seek.to_string()).arg("-i").arg(p);
     let sys = dir.join("system.pcm");
     if sys.exists() {
         audio::layer(&mut cmd, &sys);
         cmd.args([
-            "-map", "0:v", "-map", "1:a", "-af", "apad", "-c:a", "aac", "-b:a", "192k",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-af",
+            "apad",
+            "-c:a",
+            if webm { "libopus" } else { "aac" },
+            "-b:a",
+            "192k",
         ]);
     }
-    let mut tmp = tempfile::Builder::new().suffix(".mp4").tempfile_in(d)?;
+    if !webm {
+        cmd.args(["-movflags", "+faststart"]);
+    }
+    let mut tmp = tempfile::Builder::new()
+        .suffix(&format!(".{ext}"))
+        .tempfile_in(d)?;
     ff_run(
-        cmd.args([
-            "-t",
-            &dur.to_string(),
-            "-c:v",
-            "copy",
-            "-movflags",
-            "+faststart",
-        ])
-        .arg(tmp.path()),
+        cmd.args(["-t", &dur.to_string(), "-c:v", "copy"])
+            .arg(tmp.path()),
     )?;
     tmp.as_file_mut().sync_all()?;
     tmp.persist_noclobber(&dst)?;

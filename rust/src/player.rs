@@ -140,6 +140,7 @@ pub struct Player {
     pub right: f64,
     pub speed: f64,
     pub map: Map,
+    pub controllers: Vec<u64>,
     last: usize,
     pub count: u64,
     pub dropped: u64,
@@ -209,6 +210,7 @@ impl Player {
             left,
             right,
             speed: 1.,
+            controllers: map.controllers(),
             map,
             last: usize::MAX,
             count: 0,
@@ -423,6 +425,7 @@ impl Player {
         );
         if response.dragged() {
             let d = response.drag_delta();
+            self.map.prefs["preset"] = json!("free");
             self.map.prefs["x"] =
                 json!(((x as f32 + d.x) / (sz.x - w as f32).max(1.)).clamp(0., 1.));
             self.map.prefs["y"] =

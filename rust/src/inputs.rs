@@ -1,4 +1,6 @@
 use super::*;
+#[path = "mouse.rs"]
+mod mouse;
 use font8x8::UnicodeFonts;
 use image::{Rgba, RgbaImage};
 use imageproc::{drawing::*, rect::Rect};
@@ -21,6 +23,28 @@ fn axis(x: f64) -> f64 {
     } else {
         (x.clamp(-1., 1.) * 50.).round() / 50.
     }
+}
+#[test]
+fn saved_layout_and_device_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let row = json!({"inputsFile":"test.inputs.json","savedEdit":{"prefs":{"preset":"right","mode":"pad","controller":"10","skin":"ps"}}});
+    let track = json!({"frames":[{"t":0,"state":{"pads":[{"id":0,"lt":0},{"id":10,"lt":255}],"keys":[87],"mouse":{"buttons":[4],"wheel":120,"dx":5,"dy":-5}}}]});
+    atomic(&dir.path().join("test.inputs.json"), &track).unwrap();
+    let mut m = Map::new(dir.path(), &row);
+    assert_eq!(m.controllers(), vec![0, 10]);
+    assert_eq!(m.prefs["x"], 1.0);
+    let pressed = m.raster(1);
+    m.prefs["controller"] = json!("0");
+    assert_ne!(pressed.get_pixel(60, 5), m.raster(1).get_pixel(60, 5));
+    m.prefs["mode"] = json!("kbm");
+    for layout in ["sixty", "full", "gaming", "compact"] {
+        m.prefs["keyboard"] = json!(layout);
+        assert_ne!(
+            m.raster(1).get_pixel(450, 170),
+            m.raster(0).get_pixel(450, 170)
+        );
+    }
+    assert_eq!(m.track, track);
 }
 fn dual(data: &[u8]) -> Option<J> {
     let simple = data.first() == Some(&1) && matches!(data.len(), 10 | 78);
@@ -58,12 +82,13 @@ fn dual(data: &[u8]) -> Option<J> {
 fn held(k: i32) -> bool {
     unsafe { GetAsyncKeyState(k) < 0 }
 }
-const ROWS: [&str; 5] = ["1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM", " "];
+
 impl History {
     pub fn start(seconds: i64) -> Self {
         let h = Self::default();
         let hist = h.clone();
         thread::spawn(move || {
+            let mut mouse = None;
             let mut probe = 0;
             let mut hid = None;
             let mut ps = None;
@@ -119,11 +144,19 @@ impl History {
                 let mut keys = vec![];
                 let mut buttons = vec![];
                 // Only collect gameplay keys while a full-screen game has focus.
+                let mut movement = [0; 3];
                 if fullscreen() {
+                    if mouse.is_none() {
+                        mouse = mouse::Mouse::open();
+                    }
+                    if let Some(m) = &mouse {
+                        movement = m.sample();
+                    }
                     keys.extend(
                         (48..=57)
                             .chain(65..=90)
                             .chain(112..=123)
+                            .chain([8, 20, 186, 187, 188, 189, 190, 191, 192, 219, 220, 221, 222])
                             .chain([9, 13, 27, 32, 37, 38, 39, 40, 160, 161, 162, 163, 164, 165])
                             .filter(|k| held(*k)),
                     );
@@ -132,11 +165,14 @@ impl History {
                             buttons.push(i)
                         }
                     }
+                } else {
+                    mouse = None;
                 }
-                let state = json!({"keys":keys,"pads":pads,"mouse":{"buttons":buttons,"dx":0,"dy":0,"wheel":0}});
+                let [dx, dy, wheel] = movement;
+                let state = json!({"keys":keys,"pads":pads,"mouse":{"buttons":buttons,"dx":dx,"dy":dy,"wheel":wheel}});
                 {
                     let mut q = hist.frames.lock().unwrap();
-                    if q.back().is_none_or(|(_, prev)| *prev != state) {
+                    if movement != [0; 3] || q.back().is_none_or(|(_, prev)| *prev != state) {
                         q.push_back((at, state));
                     }
                     while q
@@ -218,17 +254,40 @@ impl Map {
             .ok()
             .and_then(|p| read(&p).ok())
             .unwrap_or_default();
-        let mut prefs = json!({"mode":"auto","skin":"xbox","keyboard":"gaming","x":0.,"y":1.,"scale":38,"color":"#8cf5b5"});
+        let mut prefs = json!({"mode":"auto","controller":"auto","skin":"xbox","keyboard":"gaming","x":0.,"y":1.,"scale":38,"color":"#8cf5b5"});
         if let Some(o) = r["savedEdit"]["prefs"].as_object() {
             for (k, v) in o {
                 prefs[k] = v.clone()
             }
+        }
+        if prefs["preset"] == "right" || prefs["preset"] == "left" {
+            prefs["x"] = json!(if prefs["preset"] == "right" { 1. } else { 0. });
+            prefs["y"] = json!(1.);
+        } else if prefs["preset"].is_null() {
+            prefs["preset"] = json!(if prefs["x"] == json!(0.) && prefs["y"] == json!(1.) {
+                "left"
+            } else {
+                "free"
+            });
         }
         Self {
             track,
             prefs,
             show: r["savedEdit"]["prefs"].is_object(),
         }
+    }
+    pub fn controllers(&self) -> Vec<u64> {
+        let mut ids = Vec::new();
+        for f in items(&self.track["frames"]) {
+            for p in items(&f["state"]["pads"]) {
+                if let Some(id) = p["id"].as_u64() {
+                    if !ids.contains(&id) {
+                        ids.push(id)
+                    }
+                }
+            }
+        }
+        ids
     }
     pub fn index(&self, t: f64) -> usize {
         items(&self.track["frames"]).partition_point(|f| f["t"].as_f64().unwrap_or(0.) <= t * 1000.)
@@ -242,7 +301,20 @@ impl Map {
         let state = &items(&self.track["frames"])
             .get(index.wrapping_sub(1))
             .unwrap_or(&J::Null)["state"];
-        let p = &state["pads"][0];
+        let pads = items(&state["pads"]);
+        let p = if let Ok(id) = txt(&self.prefs, "controller").parse::<u64>() {
+            pads.iter().find(|pad| pad["id"] == id).unwrap_or(&J::Null)
+        } else {
+            pads.iter()
+                .find(|p| {
+                    p["buttons"].as_u64().unwrap_or(0) != 0
+                        || ["lx", "ly", "rx", "ry", "lt", "rt"]
+                            .iter()
+                            .any(|k| p[k].as_f64().unwrap_or(0.).abs() > 0.1)
+                })
+                .or(pads.first())
+                .unwrap_or(&J::Null)
+        };
         let [r, g, b] = self.tint();
         let on = Rgba([r, g, b, 255]);
         let dark = Rgba([34, 39, 49, 244]);
@@ -386,11 +458,11 @@ impl Map {
             let rows: &[&str] = match layout {
                 "compact" => &["QWE", "ASD", "ZXC", " "],
                 "gaming" => &["123456", "QWERTY", "ASDFGH", "ZXCVBN", " "],
-                _ => &ROWS,
+                _ => &["QWE", "ASD", "ZXC", " "],
             };
             let w = 354 / rows[0].len() as i32;
-            let h = if layout == "full" { 35 } else { 41 };
-            let top = if layout == "full" { 39 } else { 5 };
+            let h = if layout == "compact" { 52 } else { 41 };
+            let top = 5;
             let mut button = |x: i32, y: i32, w: i32, h: i32, title: &str, a: bool| {
                 draw_filled_rect_mut(
                     &mut img,
@@ -400,34 +472,147 @@ impl Map {
                 label(&mut img, x + w / 2, y + h / 2, title, a)
             };
             let key = |k: i32| items(&state["keys"]).iter().any(|v| v == k);
-            for (i, row) in rows.iter().enumerate() {
-                for (j, k) in row.chars().enumerate() {
-                    let letter = k.to_string();
-                    button(
-                        5 + j as i32 * w,
-                        top + i as i32 * h,
-                        if k == ' ' { 350 } else { w },
-                        h,
-                        if k == ' ' { "SPACE" } else { &letter },
-                        key(k as i32),
-                    )
+            if matches!(layout, "sixty" | "full") {
+                // Use key units to keep the staggered rows aligned in either layout.
+                let unit = 24;
+                let base = if layout == "full" { 40 } else { 4 };
+                let height = (252 - base) / 5;
+                let mut row = |i: i32, keys: &[(i32, &str, i32)]| {
+                    let mut x = 4;
+                    for &(code, name, units) in keys {
+                        let width = units * unit / 4;
+                        button(x, base + i * height, width, height, name, key(code));
+                        x += width;
+                    }
+                };
+                row(
+                    0,
+                    &[
+                        (27, "E", 4),
+                        (49, "1", 4),
+                        (50, "2", 4),
+                        (51, "3", 4),
+                        (52, "4", 4),
+                        (53, "5", 4),
+                        (54, "6", 4),
+                        (55, "7", 4),
+                        (56, "8", 4),
+                        (57, "9", 4),
+                        (48, "0", 4),
+                        (189, "-", 4),
+                        (187, "=", 4),
+                        (8, "BS", 8),
+                    ],
+                );
+                row(
+                    1,
+                    &[
+                        (9, "T", 6),
+                        (81, "Q", 4),
+                        (87, "W", 4),
+                        (69, "E", 4),
+                        (82, "R", 4),
+                        (84, "T", 4),
+                        (89, "Y", 4),
+                        (85, "U", 4),
+                        (73, "I", 4),
+                        (79, "O", 4),
+                        (80, "P", 4),
+                        (219, "[", 4),
+                        (221, "]", 4),
+                        (220, "\\", 6),
+                    ],
+                );
+                row(
+                    2,
+                    &[
+                        (20, "CL", 7),
+                        (65, "A", 4),
+                        (83, "S", 4),
+                        (68, "D", 4),
+                        (70, "F", 4),
+                        (71, "G", 4),
+                        (72, "H", 4),
+                        (74, "J", 4),
+                        (75, "K", 4),
+                        (76, "L", 4),
+                        (186, ";", 4),
+                        (222, "'", 4),
+                        (13, "ENT", 9),
+                    ],
+                );
+                row(
+                    3,
+                    &[
+                        (160, "SH", 9),
+                        (90, "Z", 4),
+                        (88, "X", 4),
+                        (67, "C", 4),
+                        (86, "V", 4),
+                        (66, "B", 4),
+                        (78, "N", 4),
+                        (77, "M", 4),
+                        (188, ",", 4),
+                        (190, ".", 4),
+                        (191, "/", 4),
+                        (161, "SH", 7),
+                        (38, "^", 4),
+                    ],
+                );
+                row(
+                    4,
+                    &[
+                        (162, "CT", 8),
+                        (164, "ALT", 9),
+                        (32, "SPACE", 17),
+                        (165, "ALT", 8),
+                        (163, "CT", 6),
+                        (37, "<", 4),
+                        (40, "v", 4),
+                        (39, ">", 4),
+                    ],
+                );
+                if layout == "full" {
+                    for i in 0..12 {
+                        button(4 + i * 30, 1, 30, 36, &(i + 1).to_string(), key(112 + i))
+                    }
+                }
+            } else {
+                for (i, row) in rows.iter().enumerate() {
+                    for (j, k) in row.chars().enumerate() {
+                        let letter = k.to_string();
+                        button(
+                            5 + j as i32 * w,
+                            top + i as i32 * h,
+                            if k == ' ' { 350 } else { w },
+                            h,
+                            if k == ' ' { "SPACE" } else { &letter },
+                            key(k as i32),
+                        )
+                    }
+                }
+                for (i, (k, name)) in [(160, "SHIFT"), (162, "CTRL"), (164, "ALT"), (9, "TAB")]
+                    .iter()
+                    .enumerate()
+                {
+                    button(4 + i as i32 * 90, 215, 90, 37, name, key(*k))
                 }
             }
-            if layout == "full" {
-                for i in 0..12 {
-                    button(6 + i * 30, 1, 30, 34, &(i + 1).to_string(), key(112 + i))
-                }
-            }
-            for (i, (k, name)) in [(160, "SHIFT"), (162, "CTRL"), (164, "ALT"), (9, "TAB")]
-                .iter()
-                .enumerate()
-            {
-                button(4 + i as i32 * 90, 215, 90, 37, name, key(*k))
-            }
+            let wheel = state["mouse"]["wheel"].as_i64().unwrap_or_default();
             for (i, (x, y, title)) in [
                 (372, 4, "L"),
                 (446, 4, "R"),
-                (408, 83, "M"),
+                (
+                    408,
+                    83,
+                    if wheel > 0 {
+                        "UP"
+                    } else if wheel < 0 {
+                        "DN"
+                    } else {
+                        "M"
+                    },
+                ),
                 (372, 161, "M4"),
                 (446, 161, "M5"),
             ]
@@ -440,8 +625,19 @@ impl Map {
                     73,
                     76,
                     title,
-                    items(&state["mouse"]["buttons"]).iter().any(|v| v == i),
+                    (i == 2 && wheel != 0)
+                        || items(&state["mouse"]["buttons"]).iter().any(|v| v == i),
                 )
+            }
+            let delta =
+                |key: &str| state["mouse"][key].as_f64().unwrap_or(0.).clamp(-60., 60.) as f32;
+            let (x, y) = (delta("dx"), delta("dy"));
+            if x != 0. || y != 0. {
+                let length = x.hypot(y);
+                let scale = 32. / length.max(8.);
+                let to = (444. + x * scale, 120. + y * scale);
+                draw_line_segment_mut(&mut img, (444., 120.), to, on);
+                draw_filled_circle_mut(&mut img, (to.0 as i32, to.1 as i32), 4, on);
             }
         }
         img

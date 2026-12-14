@@ -149,8 +149,18 @@ impl App {
             ui.add_space(8.);
         }
         if let Some(src) = add {
+            let initial = self.session.iter().all(|s| !s.config["source"].is_object());
             self.add_source(&src);
-            self.register();
+            if initial {
+                if let Err(err) = self.apply() {
+                    if let Some(s) = self.session.last_mut() {
+                        s.wanted = false;
+                    }
+                    self.notify(err.to_string());
+                }
+            } else {
+                self.register();
+            }
         }
     }
 }
