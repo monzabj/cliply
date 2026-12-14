@@ -10,7 +10,6 @@ import {
   DEFAULT_SESSION_ID,
   DEFAULT_SETTINGS,
   MAX_SESSIONS,
-  SEGMENT_SEC,
   type AudioLayer,
   type CaptureSource,
   type ClipMeta,
@@ -48,7 +47,7 @@ interface SessionRuntime {
    * Set when ffmpeg records this screen (see electron/native-recorder.js);
    * `recorder` and `stream` are null then and the buffer lives on disk.
    */
-  native?: { armedAt: number; maxSeconds: number; bitrateMbps: number } | null
+  native?: { unhealthySince?: number; maxSeconds: number; bitrateMbps: number } | null
 }
 
 interface ClipperContextValue {
@@ -97,6 +96,7 @@ interface ClipperContextValue {
   clips: ClipMeta[]
   shots: ShotMeta[]
   clipsLoading: boolean
+  libraryError: boolean
   refreshClips: () => Promise<unknown>
   /** Clips and screenshots together, after something outside a save changed them. */
   refreshLibrary: () => Promise<void>
@@ -113,6 +113,16 @@ interface ClipperContextValue {
 
   showSetup: boolean
   setShowSetup: (v: boolean) => void
+}
+
+type LibraryValue = Pick<ClipperContextValue, 'api' | 'clips' | 'shots' | 'clipsLoading' | 'libraryError' | 'isDesktop'
+  | 'setViewingClipId' | 'setPage' | 'settings' | 'updateSettings' | 'refreshClips' | 'refreshLibrary'
+  | 'deleteShot' | 'renameShot' | 'deleteClip' | 'renameClip'>
+const LibraryContext = React.createContext<LibraryValue | null>(null)
+export function useLibrary() {
+  const ctx = React.useContext(LibraryContext)
+  if (!ctx) throw new Error('useLibrary must be used inside ClipperProvider')
+  return ctx
 }
 
 const ClipperContext = React.createContext<ClipperContextValue | null>(null)
@@ -161,13 +171,13 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
   }, [settings.language])
   const t = React.useCallback<TFunction>((key, vars) => tRef.current(key, vars), [])
 
-  const { data: clips, isLoading: clipsLoading, mutate } = useSWR(
+  const { data: clips, error: clipsError, isLoading: clipsLoading, mutate } = useSWR(
     api ? 'clips' : null,
     () => api!.listClips(),
     { revalidateOnFocus: false },
   )
 
-  const { data: shots, mutate: mutateShots } = useSWR(
+  const { data: shots, error: shotsError, isLoading: shotsLoading, mutate: mutateShots } = useSWR(
     api ? 'shots' : null,
     () => api!.listShots(),
     { revalidateOnFocus: false },
@@ -215,12 +225,10 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
     getClipper().then(async (a) => {
       if (cancelled) return
       const s = await a.getSettings()
-      const list = await a.getSources().catch(() => [])
       if (cancelled) return
       apiRef.current = a
       setApi(a)
       setSettings(s)
-      setSources(list)
       setReady(true)
     })
     return () => {
@@ -266,6 +274,10 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
     setSources(list)
   }, [api])
 
+  React.useEffect(() => {
+    if (page === 'capture') void refreshSources()
+  }, [page, refreshSources])
+
   // --- hotkeys ---------------------------------------------------------------
 
   React.useEffect(() => {
@@ -278,7 +290,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
 
   /** Longest hotkey aimed at this session decides how much its buffer holds. */
   const maxSecondsFor = React.useCallback((sessionId: string) => {
-    const relevant = settingsRef.current.hotkeys.filter((h) => h.sessionId === null || h.sessionId === sessionId)
+    const relevant = settingsRef.current.hotkeys.filter((h) => h.action === 'clip' && (h.sessionId === null || h.sessionId === sessionId))
     return Math.max(...relevant.map((h) => h.durationSec), 10)
   }, [])
 
@@ -286,7 +298,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
   // ring is sized when ffmpeg starts, so that session is re-armed.
   const rearmRef = React.useRef<(id: string) => void>(() => {})
   React.useEffect(() => {
-    const longest = Math.max(...settings.hotkeys.map((h) => h.durationSec), 10)
+    const longest = Math.max(...settings.hotkeys.filter(h => h.action === 'clip').map((h) => h.durationSec), 10)
     micRuntime.current?.setMaxSeconds(longest)
     sysAudioRuntime.current?.setMaxSeconds(longest)
     for (const [id, rt] of runtimes.current) {
@@ -343,7 +355,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
 
   const continuous = useContinuous(api, settings, updateSettings, serialize, mutate)
 
-  const longestClip = () => Math.max(...settingsRef.current.hotkeys.map((h) => h.durationSec), 10)
+  const longestClip = () => Math.max(...settingsRef.current.hotkeys.filter(h => h.action === 'clip').map((h) => h.durationSec), 10)
 
   /** Opens the microphone buffer if it is wanted and not already running. */
   const ensureMic = React.useCallback(async () => {
@@ -407,23 +419,23 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
       armGeneration.current.set(id, (armGeneration.current.get(id) || 0) + 1)
       const rt = runtimes.current.get(id)
       rt?.recorder?.stop()
-      if (rt?.native) void apiRef.current?.nativeStop(id)
+      if (rt?.native) void serialize(async () => { await apiRef.current?.nativeStop(id) })
       runtimes.current.delete(id)
       releaseAudioIfIdle()
       patchView(id, { status: 'idle', sourceLabel: null, bufferedSeconds: 0, bufferedBytes: 0, codec: null })
     },
-    [patchView, releaseAudioIfIdle],
+    [patchView, releaseAudioIfIdle, serialize],
   )
 
   const armSession = React.useCallback(
-    async (id: string) => {
+    async (id: string, background = false, fallback = false) => {
       if (!api) return
-      desiredSessions.current.add(id)
       const current = viewsRef.current[id]
       if (current && current.status !== 'idle') return
 
       const config = settingsRef.current.sessions.find((s) => s.id === id)
       if (!config) return
+      desiredSessions.current.add(id)
 
       const generation = (armGeneration.current.get(id) || 0) + 1
       armGeneration.current.set(id, generation)
@@ -440,12 +452,14 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
             if (!config.source) {
               const msg = t('toast.noSource', { name: config.name })
               patchView(id, { status: 'idle', error: msg })
-              toast.error(msg)
+              desiredSessions.current.delete(id)
+              if (!background) toast.error(msg)
               return
             }
             // Never silently fall back to "some other screen" — that is how you
             // end up clipping the wrong monitor without noticing.
             resolved = await api.resolveSource(config.source)
+            if (cancelled()) return
             if (resolved) {
               // Identifiers drift between runs; write back what actually matched
               // so the stored reference stays fresh and the UI agrees with us.
@@ -461,7 +475,8 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
             if (!resolved) {
               const msg = t('toast.sourceMissing', { name: config.source.name })
               patchView(id, { status: 'idle', error: t('capture.unavailable') })
-              toast.error(msg, { duration: 8000, id: `source-missing-${id}` })
+              if (config.source.type === 'window' && !config.autoArm) desiredSessions.current.delete(id)
+              if (!background) toast.error(msg, { duration: 8000, id: `source-missing-${id}` })
               return
             }
             if (cancelled()) return
@@ -469,7 +484,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
 
             // Screens go to ffmpeg when it can take them: Chromium's capture
             // stalls at 30–40 fps on many machines, ffmpeg holds a steady 60.
-            if (resolved.type === 'screen' && resolved.displayId && resolved.width && resolved.height) {
+            if (!fallback && resolved.type === 'screen' && resolved.displayId && resolved.width && resolved.height) {
               nativeOk.current ??= api.nativeAvailable().catch(() => false)
               if (await nativeOk.current) {
                 const maxSeconds = maxSecondsFor(id)
@@ -492,7 +507,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
                     recorder: null,
                     stream: null,
                     source: resolved,
-                    native: { armedAt: Date.now(), maxSeconds, bitrateMbps: s.videoBitrateMbps },
+                    native: { maxSeconds, bitrateMbps: s.videoBitrateMbps },
                   })
                   patchView(id, { status: 'armed', sourceLabel: resolved.name, codec: started.encoder, error: null })
                   return
@@ -550,16 +565,17 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
           })
 
           videoTrack.addEventListener('ended', () => {
-            toast(t('toast.sourceClosed'))
+            if (runtimes.current.get(id)?.recorder !== recorder) return
             disarmSession(id)
-            if (api.isDesktop) desiredSessions.current.add(id)
+            const saved = settingsRef.current.sessions.find(s => s.id === id)
+            if (api.isDesktop && (saved?.autoArm || saved?.source?.type === 'screen')) desiredSessions.current.add(id)
           })
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err)
           if (cancelled()) return
           nativeOk.current = null
           patchView(id, { status: 'idle', error: message, bufferedSeconds: 0, bufferedBytes: 0 })
-          if (!/permission|abort|not ?allowed/i.test(message)) {
+          if (!background && !/permission|abort|not ?allowed/i.test(message)) {
             toast.error(t('toast.captureFailed', { error: message }))
           }
         }
@@ -569,18 +585,17 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
   )
 
   const armAll = React.useCallback(async () => {
-    for (const s of settingsRef.current.sessions) await armSession(s.id)
+    for (const s of settingsRef.current.sessions) await armSession(s.id, true)
   }, [armSession])
 
   const disarmAll = React.useCallback(() => {
     for (const id of new Set([...runtimes.current.keys(), ...desiredSessions.current])) disarmSession(id)
   }, [disarmSession])
 
-  // armSession refuses while the view still says "armed"; give the disarm a
-  // render to land before arming again.
+  // patchView updates viewsRef synchronously and nativeStop shares the arm queue.
   rearmRef.current = (id: string) => {
     disarmSession(id)
-    setTimeout(() => void armSession(id), 500)
+    void armSession(id, true)
   }
 
   // Arm sessions flagged autoArm once, after boot.
@@ -591,7 +606,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
     const targets = settingsRef.current.sessions.filter((s) => s.autoArm)
     if (!targets.length) return
     void (async () => {
-      for (const s of targets) await armSession(s.id)
+      for (const s of targets) await armSession(s.id, true)
     })()
   }, [ready, api, armSession])
 
@@ -604,7 +619,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
       const endWall = pressedAt ?? Date.now()
       if (sessionId === null ? savingSessions.current.size > 0 : savingSessions.current.has(sessionId)) return
 
-      const targets = [...runtimes.current.entries()].filter(
+      let targets = [...runtimes.current.entries()].filter(
         ([id, rt]) => !savingSessions.current.has(id) && (rt.recorder || rt.native) && (sessionId === null || id === sessionId),
       )
 
@@ -614,7 +629,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
         api.log('clip', 'hotkey recibida SIN sesiones armadas: armando ahora')
         toast.warning(t('toast.notArmedArming'))
         const ready = settingsRef.current.sessions.filter(s => s.source && (sessionId === null || s.id === sessionId))
-        for (const s of ready) await armSession(s.id)
+        for (const s of ready) await armSession(s.id, true)
         return
       }
 
@@ -623,9 +638,10 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
         const unavailable = targets.filter(([id, rt]) => rt.native && health.find(h => h.sessionId === id)?.status !== 'recording')
         if (unavailable.length) {
           for (const [id] of unavailable) patchView(id, { status: 'starting', bufferedSeconds: 0, bufferedBytes: 0, error: t('toast.captureRecovering') })
-          await api.recoverNative(unavailable.map(([id]) => id))
+          // The watchdog owns recovery. Repeated hotkeys must not reset a warming encoder.
+          targets = targets.filter(entry => !unavailable.includes(entry))
           toast.warning(t('toast.captureRecovering'))
-          return
+          if (!targets.length) return
         }
       }
       targets.forEach(([id]) => savingSessions.current.add(id))
@@ -743,17 +759,14 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
     return api.onHotkey(hotkey => { void triggerHotkey(hotkey) })
   }, [api, triggerHotkey])
 
-  // Poll the foreground app for the status bar. The main process caches by pid,
-  // so repeat polls on an unchanged window cost about a millisecond. Skipped while
-  // the window is hidden and nothing is armed, since nobody can see the result.
+  // Saving asks for the foreground process independently of this status label.
   React.useEffect(() => {
     if (!api) return
     let cancelled = false
 
     const tick = async () => {
       if (cancelled) return
-      const armedNow = runtimes.current.size > 0
-      if (typeof document !== 'undefined' && document.hidden && !armedNow) return
+      if (document.hidden) return
       try {
         const game = await api.getForegroundWindow()
         if (cancelled) return
@@ -812,12 +825,28 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
       if (disposed || pending) return
       pending = true
       try {
-        const health = api.isDesktop ? await api.nativeStatus() : []
+        const snapshot = [...runtimes.current]
+        const health = snapshot.some(([, rt]) => rt.native) ? await api.nativeStatus() : []
         if (disposed) return
-        for (const [id, rt] of runtimes.current) {
+        for (const [id, rt] of snapshot) {
+          if (runtimes.current.get(id) !== rt) continue
+          const canRestart = api.isDesktop && desiredSessions.current.has(id) && !savingSessions.current.has(id)
+          if (canRestart && rt.recorder?.stalled) {
+            api.log('captura', 'Sin datos del grabador durante 12 s. Reconectando ' + id)
+            rearmRef.current(id)
+            continue
+          }
           if (rt.native) {
             const h = health.find(h => h.sessionId === id)
             const recording = h?.status === 'recording'
+            if (recording) rt.native.unhealthySince = undefined
+            else rt.native.unhealthySince ??= Date.now()
+            if (canRestart && rt.native.unhealthySince && Date.now() - rt.native.unhealthySince >= 20000) {
+              api.log('captura', 'Sin video nativo durante 20 s. Reintentando con Chromium ' + id)
+              disarmSession(id)
+              void armSession(id, true, true)
+              continue
+            }
             if (h?.source) rt.source = h.source
             patchView(id, {
               status: savingSessions.current.has(id) ? 'saving' : recording ? 'armed' : 'starting',
@@ -833,7 +862,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
           for (const id of desiredSessions.current) {
             if (!runtimes.current.has(id) && viewsRef.current[id]?.status === 'idle') {
               nativeOk.current = null
-              void armSession(id)
+              void armSession(id, true)
             }
           }
         }
@@ -843,7 +872,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
     void tick()
     const timer = setInterval(tick, 1000)
     return () => { disposed = true; clearInterval(timer) }
-  }, [api, armSession, patchView, t])
+  }, [api, armSession, disarmSession, patchView, t])
 
   React.useEffect(() => {
     if (!api) return
@@ -915,9 +944,10 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
   const updateSession = React.useCallback(
     (id: string, patch: Partial<SessionConfig>) => {
       const s = settingsRef.current
+      if (patch.autoArm === false && !runtimes.current.has(id)) disarmSession(id)
       void updateSettings({ sessions: s.sessions.map((x) => (x.id === id ? { ...x, ...patch } : x)) })
     },
-    [updateSettings],
+    [updateSettings, disarmSession],
   )
 
   const previewStreamFor = React.useCallback((id: string) => runtimes.current.get(id)?.stream ?? null, [])
@@ -968,10 +998,10 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
         ? 'starting'
         : 'idle'
 
-  const maxBufferSeconds = React.useMemo(
-    () => Math.max(...settings.hotkeys.map((h) => h.durationSec), 10),
-    [settings.hotkeys],
-  )
+  // Show the least full active buffer with its own target, even with mixed hotkey lengths.
+  const progress = armedSessions.map(view => ({
+    max: maxSecondsFor(view.id), seconds: view.bufferedSeconds,
+  })).sort((a, b) => a.seconds / a.max - b.seconds / b.max)[0]
 
   // Keep the tray icon honest about whether anything is being recorded.
   const trayLabel = armedSessions.map((v) => v.sourceLabel ?? v.name).join(' \u00b7 ')
@@ -979,40 +1009,14 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
     api?.setTrayState(armedSessions.length > 0, trayLabel)
   }, [api, armedSessions.length, trayLabel])
 
-  const value: ClipperContextValue = {
-    continuous,
-    api,
-    ready,
+  // Buffer progress changes every second. Keep those ticks out of the gallery.
+  const library = React.useMemo<LibraryValue>(() => ({
+    api, settings, setViewingClipId, setPage, updateSettings, deleteClip, renameClip,
     isDesktop: api?.isDesktop ?? false,
-    page,
-    setPage,
-    settings,
-    updateSettings,
-    sources,
-    refreshSources,
-    sessions: sessionViews,
-    addSession,
-    removeSession,
-    updateSession,
-    armSession,
-    disarmSession,
-    armAll,
-    disarmAll,
-    previewStreamFor,
-    status,
-    armedCount: armedSessions.length,
-    bufferedSeconds: armedSessions.length ? Math.min(...armedSessions.map((v) => v.bufferedSeconds)) : 0,
-    maxBufferSeconds: maxBufferSeconds + SEGMENT_SEC,
-    activeSourceLabel: armedSessions.map((v) => v.sourceLabel).filter(Boolean).join(' · ') || null,
-    clipNow,
-    triggerHotkey,
-    playCue,
-    currentGame,
-    hotkeyFailures,
-    openLog: () => api?.openLog(),
     clips: clips ?? [],
     shots: shots ?? [],
-    clipsLoading,
+    clipsLoading: !api || !ready || clipsLoading || shotsLoading,
+    libraryError: !!(clipsError || shotsError),
     refreshClips: mutate,
     refreshLibrary: async () => {
       await Promise.all([mutate(), mutateShots()])
@@ -1027,6 +1031,36 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
       await api.renameShot(id, title)
       await mutateShots()
     },
+  }), [api, settings, updateSettings, deleteClip, renameClip, clips, shots, ready, clipsLoading,
+    shotsLoading, clipsError, shotsError, mutate, mutateShots])
+
+  const value: ClipperContextValue = {
+    ...library,
+    continuous,
+    ready,
+    page,
+    sources,
+    refreshSources,
+    sessions: sessionViews,
+    addSession,
+    removeSession,
+    updateSession,
+    armSession,
+    disarmSession,
+    armAll,
+    disarmAll,
+    previewStreamFor,
+    status,
+    armedCount: armedSessions.length,
+    bufferedSeconds: progress?.seconds ?? 0,
+    maxBufferSeconds: progress?.max ?? longestClip(),
+    activeSourceLabel: armedSessions.map((v) => v.sourceLabel).filter(Boolean).join(' · ') || null,
+    clipNow,
+    triggerHotkey,
+    playCue,
+    currentGame,
+    hotkeyFailures,
+    openLog: () => api?.openLog(),
     renameClipFile: async (id: string, baseName: string) => {
       if (!api) return
       await api.renameClipFile(id, baseName)
@@ -1037,18 +1071,17 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
       await api.renameShotFile(id, baseName)
       await mutateShots()
     },
-    deleteClip,
-    renameClip,
     trimClip,
     viewingClipId,
-    setViewingClipId,
     showSetup,
     setShowSetup,
   }
 
   return (
     <ClipperContext.Provider value={value}>
-      <I18nProvider language={settings.language}>{children}</I18nProvider>
+      <LibraryContext.Provider value={library}>
+        <I18nProvider language={settings.language}>{children}</I18nProvider>
+      </LibraryContext.Provider>
     </ClipperContext.Provider>
   )
 }

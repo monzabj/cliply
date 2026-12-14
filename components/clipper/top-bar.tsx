@@ -105,7 +105,7 @@ export function TopBar() {
       {armed && (
         <div className="ml-auto hidden min-w-36 flex-col gap-1 md:flex">
           <div className="flex justify-between font-mono text-[10px] text-muted-foreground">
-            <span>{t('status.buffered', { n: Math.floor(bufferedSeconds) })}</span>
+            <span>{t('status.buffered', { n: formatDuration(Math.floor(bufferedSeconds)) })}</span>
             <span>{formatDuration(maxBufferSeconds)}</span>
           </div>
           <div className="h-1 overflow-hidden rounded-full bg-muted">

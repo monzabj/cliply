@@ -1,7 +1,7 @@
 const {spawn}=require('node:child_process')
 const fs=require('node:fs/promises'),path=require('node:path'),os=require('node:os')
 const {createHash}=require('node:crypto')
-const {Decoder,AudioTimeline,windowPcm}=require('./timeline')
+const {Decoder,AudioTimeline,RATE}=require('./timeline')
 const log=require('../log')
 let app,store,ffmpeg,settings={},armed=false,worker=null,readyAt=null,lastError=null,retry=null
 let timeline=new AudioTimeline()
@@ -53,9 +53,8 @@ async function save(clipsDir,fileName,snapshot){
     }
     for(const [group,tracks] of groups){
       const id=createHash('sha256').update(group).digest('hex').slice(0,12),file=`${base}.app-${id}.m4a`
-      const pcm=windowPcm(tracks[0],snapshot.start,snapshot.end)
-      // Different independent roots of the same executable share one app fader.
-      for(const track of tracks.slice(1)){const other=windowPcm(track,snapshot.start,snapshot.end);for(let i=0;i<pcm.length;i+=2)pcm.writeInt16LE(Math.max(-32768,Math.min(32767,pcm.readInt16LE(i)+other.readInt16LE(i))),i)}
+      const frames = Math.max(0, Math.round((snapshot.end - snapshot.start) * RATE / 1000))
+      const pcm = require('../clipper_core.node').mixPcm(tracks.map(t => t.chunks), snapshot.start, frames)
       const full=path.join(clipsDir,file);files.push(full);await ffmpeg.encodePcm(pcm,full)
       files[files.length-1]=full
       tracks[0].saved={id,name:tracks[0].name,exe:tracks[0].exe,file}

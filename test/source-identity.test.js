@@ -53,3 +53,16 @@ test('adding a third screen never reuses the screenshot key', () => {
   assert.equal(new Set(result.hotkeys.map(h => h.accelerator)).size, result.hotkeys.length)
   assert.deepEqual(result.hotkeys.filter(h => h.action === 'clip').map(h => h.accelerator), ['F8', 'F9', 'F6'])
 })
+test('missing Chromium display IDs are only recovered within the same display configuration', () => {
+  const identity = require('../electron/display-identity')
+  const displays = [{id: 12}, {id: 34}]
+  const source = {id: 'screen:0:0', display_id: '12'}
+  identity.invalidate()
+  assert.equal(identity.displayFor(source, displays), displays[0])
+  assert.equal(identity.displayFor({id: source.id}, displays), displays[0])
+  assert.equal(identity.displayFor({id: source.id}, [displays[1]]), null)
+  identity.invalidate()
+  assert.equal(identity.displayFor({id: source.id}, displays), null)
+  assert.equal(identity.displayFor({...source, display_id: '34'}, displays), displays[1])
+  assert.equal(identity.displayFor({id: source.id}, displays), displays[1])
+})

@@ -59,6 +59,7 @@ function attachPlayer(video){
   const button=bar.querySelector('.ci-toggle'),edit=bar.querySelector('.ci-edit'),message=bar.querySelector('.ci-message'),scale=bar.querySelector('input[type=range]'),output=bar.querySelector('output'),color=bar.querySelector('input[type=color]')
   const save=bar.querySelector('.ci-save')
   const restore=bar.querySelector('.ci-restore')
+  button.after(save,restore)
   const [mode,skin,keyboard,controller,position]=bar.querySelectorAll('select')
   mode.value=prefs.mode;skin.value=prefs.skin;keyboard.value=prefs.keyboard;position.value=prefs.preset
   let src='',track=null,visible=false,editing=false,request=0,raf=0,destroyed=false,renderer=null,renderKey='',kindChanges=[],controllerChanges=[],rect=null,drag=null
@@ -66,7 +67,7 @@ function attachPlayer(video){
   function persist(){try{localStorage.setItem(STORAGE,JSON.stringify(prefs))}catch{}}
   function sync(){position.value=prefs.preset;scale.value=String(prefs.scale);output.value=`${Math.round(prefs.scale)}%`;color.value=prefs.color}
   function setEditing(value){editing=value&&visible;overlay.classList.toggle('ci-editing',editing);overlay.tabIndex=editing?0:-1;edit.setAttribute('aria-pressed',String(editing));if(editing)overlay.focus({preventScroll:true})}
-  function setVisible(value){visible=value;overlay.hidden=!value;button.textContent=value?'Ocultar inputs':'Mostrar inputs';button.setAttribute('aria-pressed',String(value));edit.disabled=!value;if(!value)setEditing(false);else draw()}
+  function setVisible(value){visible=value;overlay.hidden=!value;button.textContent=value?'Ocultar inputs':'Mostrar inputs';button.setAttribute('aria-pressed',String(value));edit.disabled=!value;if(track)message.textContent=value?'Pista disponible':'Pista disponible · oculta por defecto';if(!value)setEditing(false);tick()}
   button.onclick=()=>setVisible(!visible);edit.onclick=()=>setEditing(!editing)
   save.onclick=async()=>{
     if(save.disabled||saving||video.readyState<1)return
@@ -208,8 +209,24 @@ function attachPlayer(video){
     }
     skin.hidden=kind!=='pad';keyboard.hidden=kind==='pad';controller.hidden=kind!=='pad'||controller.options.length<3
   }
-  function tick(){if(destroyed)return;draw();raf=requestAnimationFrame(tick)}
-  sync();tick();checkSource()
-  return {checkSource,destroy(){destroyed=true;++request;cancelAnimationFrame(raf);bar.remove();overlay.remove()}}
+  function tick(){
+    cancelAnimationFrame(raf)
+    if(destroyed||!visible)return
+    draw()
+    if(!document.hidden&&!video.paused&&!video.ended)raf=requestAnimationFrame(tick)
+  }
+  const observer=new ResizeObserver(tick)
+  observer.observe(host)
+  const events=new AbortController()
+  for(const event of ['play','pause','seeked','loadedmetadata','resize']){
+    video.addEventListener(event,tick,{signal:events.signal})
+  }
+  window.addEventListener('resize',tick,{signal:events.signal})
+  document.addEventListener('visibilitychange',tick,{signal:events.signal})
+  sync();checkSource()
+  return {checkSource,destroy(){
+    destroyed=true;++request;cancelAnimationFrame(raf);observer.disconnect()
+    events.abort();bar.remove();overlay.remove()
+  }}
 }
 module.exports={attachPlayer}

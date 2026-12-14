@@ -53,17 +53,19 @@ async function main() {
   // and published its initial idle tray state.
   await page.locator('aside').getByText(/^escritorio$/i).waitFor()
   assert.equal((await invoke('inputs:status')).enabled, false)
-  await invoke('inputs:enable', true); await invoke('tray:state', true, 'Input test')
-  for (let i = 0; i < 50; i++) {
-    // The provider initially publishes its idle tray state as it finishes
-    // loading. This test arms directly, without a renderer-owned session.
-    await invoke('tray:state', true, 'Input test')
-    if ((await invoke('inputs:status')).recording) break
-    await pause(100)
+  if (!process.env.CLIPPER_TEST_VIEWER_ONLY) {
+    await invoke('inputs:enable', true); await invoke('tray:state', true, 'Input test')
+    for (let i = 0; i < 50; i++) {
+      // The provider initially publishes its idle tray state as it finishes
+      // loading. This test arms directly, without a renderer-owned session.
+      await invoke('tray:state', true, 'Input test')
+      if ((await invoke('inputs:status')).recording) break
+      await pause(100)
+    }
+    const recordingStatus = await invoke('inputs:status')
+    assert.equal(recordingStatus.recording, true, JSON.stringify(recordingStatus))
+    console.log('PASS opt-in, isolated worker and capture startup')
   }
-  const recordingStatus = await invoke('inputs:status')
-  assert.equal(recordingStatus.recording, true, JSON.stringify(recordingStatus))
-  console.log('PASS opt-in, isolated worker and capture startup')
   let saved
   if (process.env.CLIPPER_TEST_NATIVE === '1') {
     const source = (await invoke('sources:list')).find(s => s.type === 'screen')
@@ -119,6 +121,22 @@ async function main() {
   const video = page.locator('.clip-stage-video video')
   await video.evaluate(v => { v.pause(); v.currentTime = .6 })
   await pause(150); await page.screenshot({ path: path.join(artifacts, 'keyboard-overlay.png') })
+  for (const [width,height] of [[960,600],[1266,760],[1600,600],[970,1120]]) {
+    await page.setViewportSize({width,height})
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    const fits = await video.evaluate(v => {
+      const r=v.getBoundingClientRect(), map=document.querySelector('.ci-overlay').getBoundingClientRect()
+      const scale=Math.min(r.width/v.videoWidth,r.height/v.videoHeight)
+      const x=r.x+(r.width-v.videoWidth*scale)/2,y=r.y+(r.height-v.videoHeight*scale)/2
+      return getComputedStyle(v).objectFit==='contain' && r.height>=innerHeight*.4 &&
+        r.y>=0 && r.bottom<=innerHeight && map.x>=x-1 && map.y>=y-1 &&
+        map.right<=x+v.videoWidth*scale+1 && map.bottom<=y+v.videoHeight*scale+1
+    })
+    assert.ok(fits, 'Complete picture and inputs at '+width+'x'+height)
+  }
+  await page.setViewportSize({width:1280,height:800})
+  await pause(250)
+  console.log('PASS short, portrait, windowed and ultrawide viewer layouts')
   await page.getByLabel('Diseño de teclado').selectOption('full')
   await page.locator('[data-keyboard="full"]').waitFor()
   for (const code of keyboard.keys) assert.equal(await page.locator(`[data-key="${code}"]`).getAttribute('data-pressed'), 'true')
@@ -211,8 +229,8 @@ async function main() {
   await video.evaluate(v=>{v.pause();v.currentTime=.65})
   const expectedBounds = await video.evaluate(v=>{
     const video=v.getBoundingClientRect(),map=document.querySelector('.ci-overlay').getBoundingClientRect()
-    if (getComputedStyle(v).objectFit !== 'cover') throw Error('The clip must fill the player')
-    const width=Math.max(video.width,video.height*v.videoWidth/v.videoHeight),height=width*v.videoHeight/v.videoWidth
+    if (getComputedStyle(v).objectFit !== 'contain') throw Error('The player must show the entire picture')
+    const width=Math.min(video.width,video.height*v.videoWidth/v.videoHeight),height=width*v.videoHeight/v.videoWidth
     const x=(map.left-video.left-(video.width-width)/2)*640/width
     const y=(map.top-video.top-(video.height-height)/2)*360/height
     return {x,y,right:x+map.width*640/width,bottom:y+map.height*360/height}

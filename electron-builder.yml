@@ -11,6 +11,7 @@ files:
   - public/tray-rec-32.png
   - package.json
 asarUnpack:
+  - electron/clipper_core.node
   - node_modules/ffmpeg-static/**
   - electron/input/InputWorker.exe
   - electron/audio/AudioWorker.exe

@@ -50,11 +50,15 @@ async function main() {
   const settings = await invoke('settings:get')
   const expected = screens.slice(0, 2).map(sourceRef)
   await invoke('settings:save', {
-    ...settings, sessions: expected.map((source, i) => ({ id: `test-${i}`, name: `Test ${source.width}`, source, autoArm: true })),
+    ...settings, sessions: [
+      ...expected.map((source, i) => ({ id: `test-${i}`, name: `Test ${source.width}`, source, autoArm: true })),
+      { id: 'missing', name: 'Missing game', source: { type: 'window', id: 'window:0:0', name: 'Fortnite-test-closed' }, autoArm: true },
+    ],
     hotkeys: expected.map((target, i) => ({ id: `key-${i}`, accelerator: i ? 'F9' : 'F8', action: 'clip', durationSec: 30, sessionId: `test-${i}`, pinned: true, target })),
   })
   await page.reload(); await page.locator('aside').getByText(/^escritorio$/i).waitFor()
   await waitFor(async () => (await invoke('native:status')).some(h=>h.sessionId==='test-0'&&h.status==='recording') && (await page.locator('body').innerText()).includes('Grabando 2 pantallas'), 'Auto-start did not arm both displays (native or supported Chromium fallback)',90000)
+  assert.equal(await page.getByText(/Fortnite-test-closed.*no está disponible/).count(), 0)
   const initial = await invoke('native:status')
   assert.ok(initial.every(h=>expected.some(s=>s.devicePath===h.source.devicePath)))
   console.log('Capture paths:',initial.length,'native; remaining screens use Chromium fallback')
@@ -77,7 +81,9 @@ async function main() {
   }, 'Recorder did not recover automatically')
   assert.equal((await invoke('native:status')).find(h => h.sessionId === 'test-0').source.devicePath, expected[0].devicePath)
   console.log('PASS real ffmpeg termination, zero buffer, truthful UI and automatic recovery on the same monitor')
-  await pause(2500)
+  await pause(11000)
+  assert.equal(await page.getByText(/Fortnite-test-closed.*no está disponible/).count(), 0)
+  console.log('PASS closed game retries silently')
   // Exercise the same renderer handler as the real global keys without stealing
   // F8/F9 from a running user instance.
   await invoke('test:hotkey', 'F8'); await invoke('test:hotkey', 'F9')
@@ -109,4 +115,4 @@ async function main() {
   assert.deepEqual(restored.map(h => [h.accelerator, h.durationSec, h.target.devicePath]), pinned.map(h => [h.accelerator, h.durationSec, h.target.devicePath]))
   console.log('PASS pin controls and exact key/duration/physical target persistence across a full app restart')
 }
-main().catch(async error => { if(page){await page.screenshot({path:path.join(root,'.test-artifacts/capture-failure.png')}).catch(()=>{});console.log('UI:',await page.locator('body').innerText().catch(()=>''))}console.error(error); console.error(log.slice(-5000)); process.exitCode = 1 }).finally(async () => { await shutdown(); console.log('Isolated profile:', profile) })
+main().catch(async error => { if(page){await page.screenshot({path:path.join(root,'.test-artifacts/capture-failure.png')}).catch(()=>{});console.log('UI:',await page.locator('body').innerText().catch(()=>''))}console.error(error); console.error(log.slice(-5000)); process.exitCode = 1 }).finally(async () => { await shutdown(); if (profile) await fs.rm(profile, {recursive:true, force:true, maxRetries:3}) })

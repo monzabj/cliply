@@ -51,6 +51,7 @@ async function main() {
   await click('[data-clip-id="test-0"] button')
   await until(() => ev('!!document.querySelector("[role=dialog]")'), 'Escape must restore normal clip opening')
   await escape()
+  await until(() => ev('!document.querySelector("[role=dialog]")'), 'Viewer closed before starting drag')
   await click('[data-clip-id="test-0"] [data-clip-select]')
   const next = await rect('[data-clip-id="test-1"] button')
   const bottom = await ev('(()=>{const r=document.querySelector(".scroll-y").getBoundingClientRect();return {x:r.left+100,y:r.bottom-3}})()')

@@ -119,6 +119,7 @@ export class RollingRecorder {
   private header: Blob | null = null
   private chunks: Segment[] = []
   private rotateTimer: ReturnType<typeof setTimeout> | null = null
+  private lastDataAt = 0
   private currentStart = 0
   private stopped = false
   /** Bytes of the segment currently being written. */
@@ -133,11 +134,15 @@ export class RollingRecorder {
     this.mimeType = this.codec.mimeType
   }
 
+  get stalled() {
+    return !this.stopped && this.opts.mode === 'segmented' && Date.now() - this.lastDataAt > 12000
+  }
+
   get bufferedSeconds() {
-    const now = Date.now()
+    const now = this.opts.mode === 'segmented' ? this.lastDataAt : Date.now()
     const list = this.opts.mode === 'segmented' ? this.segments : this.chunks
     const oldest = list[0]?.start ?? this.currentStart ?? now
-    return Math.min(this.opts.maxSeconds, (now - oldest) / 1000)
+    return Math.min(this.opts.maxSeconds, Math.max(0, now - oldest) / 1000)
   }
 
   /**
@@ -158,6 +163,7 @@ export class RollingRecorder {
 
   start() {
     this.stopped = false
+    this.lastDataAt = Date.now()
     if (this.opts.mode === 'segmented') this.startSegment()
     else this.startContinuous()
   }
@@ -167,6 +173,7 @@ export class RollingRecorder {
     if (this.rotateTimer) clearTimeout(this.rotateTimer)
     if (this.recorder && this.recorder.state !== 'inactive') this.recorder.stop()
     this.recorder = null
+    this.listeners.clear()
     this.stream.getTracks().forEach((t) => t.stop())
   }
 
@@ -230,7 +237,9 @@ export class RollingRecorder {
   }
 
   private prune(list: Segment[]) {
-    const cutoff = Date.now() - (this.opts.maxSeconds + this.segmentSec * 2) * 1000
+    // Segments are independently playable. Only keep those overlapping the buffer.
+    const extra = this.opts.mode === 'segmented' ? 0 : this.segmentSec * 2
+    const cutoff = Date.now() - (this.opts.maxSeconds + extra) * 1000
     while (list.length && list[0].end < cutoff) list.shift()
   }
 
@@ -249,6 +258,7 @@ export class RollingRecorder {
     this.pendingBytes = 0
     rec.ondataavailable = (e) => {
       if (!e.data.size) return
+      this.lastDataAt = Date.now()
       parts.push(e.data)
       this.pendingBytes += e.data.size
       this.notify()

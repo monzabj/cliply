@@ -46,7 +46,7 @@ const appLayers = (clip, dir) => (clip.audioApps||[]).map(track=>({...track,file
 let clipBuffersArmed=false
 function updateCaptureHelpers(){const armed=clipBuffersArmed||continuous.active();inputs.setArmed(clipBuffersArmed);appAudio.setArmed(armed)}
 if (process.env.CLIPPER_TEST_DATA) app.setPath('userData', process.env.CLIPPER_TEST_DATA)
-const { getForegroundWindow, shutdown: shutdownForeground } = require('./foreground')
+const { getForegroundWindow } = require('./foreground')
 
 const DEV_URL = process.env.ELECTRON_RENDERER_URL
 const isDev = Boolean(DEV_URL)
@@ -418,27 +418,17 @@ function uniqueClipName(dir, displayName, date, ext) {
 
 // --- capture sources ---------------------------------------------------------
 
-function displaySizeFor(displayId) {
-  const match = screen.getAllDisplays().find((d) => String(d.id) === String(displayId))
-  if (!match) return { width: null, height: null }
-  return {
-    width: Math.round(match.size.width * match.scaleFactor),
-    height: Math.round(match.size.height * match.scaleFactor),
-  }
-}
-
 function toCaptureSource(s, withThumb) {
   const type = s.id.startsWith('screen') ? 'screen' : 'window'
-  const size = type === 'screen' ? displaySizeFor(s.display_id) : { width: null, height: null }
-  const display = type === 'screen' ? screen.getAllDisplays().find(d => String(d.id) === String(s.display_id)) : null
+  const display = type === 'screen' ? displayIdentity.displayFor(s, screen.getAllDisplays()) : null
   const physical = displayIdentity.forDisplay(display, monitorIdentities, screen)
   return {
     id: s.id,
     name: s.name,
     type,
-    displayId: s.display_id || null,
-    width: size.width,
-    height: size.height,
+    displayId: display ? String(display.id) : s.display_id || null,
+    width: display ? Math.round(display.size.width * display.scaleFactor) : null,
+    height: display ? Math.round(display.size.height * display.scaleFactor) : null,
     devicePath: physical?.devicePath || null,
     displayLabel: physical?.label || display?.label || null,
     thumbnail: withThumb && s.thumbnail && !s.thumbnail.isEmpty() ? s.thumbnail.toDataURL() : null,
@@ -459,7 +449,7 @@ function matchSource(sources, ref) {
 }
 async function resolveCaptureSource(ref) {
   monitorIdentities = await displayIdentity.read()
-  const sources = await desktopCapturer.getSources({ types: ref?.type === 'window' ? ['window'] : ['screen'] })
+  const sources = await desktopCapturer.getSources({ thumbnailSize: { width: 0, height: 0 }, types: ref?.type === 'window' ? ['window'] : ['screen'] })
   const match = matchSource(sources, ref)
   return match ? toCaptureSource(match, false) : null
 }
@@ -768,7 +758,8 @@ async function drainPreviews() {
 function setupDisplayMediaHandler() {
   session.defaultSession.setDisplayMediaRequestHandler(
     async (_request, callback) => {
-      const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] })
+      const types = selectedSource?.type === 'window' ? ['window'] : ['screen']
+      const sources = await desktopCapturer.getSources({ types, thumbnailSize: { width: 0, height: 0 } })
 
       // With a source chosen, capture that one or nothing at all. The old
       // behaviour fell back to sources[0] and silently recorded the wrong screen.
@@ -1842,7 +1833,12 @@ if (!gotLock) {
     // A monitor plugged, unplugged or changing resolution reshuffles the DXGI
     // outputs; the next arm has to look them up again.
     for (const ev of ['display-added', 'display-removed', 'display-metrics-changed']) {
-      screen.on(ev, () => { displayIdentity.invalidate(); native.recoverAll(ev); send('sources:changed', {}) })
+      screen.on(ev, (_event, _display, metrics) => {
+        if (metrics?.every(m => m === 'workArea')) return
+        displayIdentity.invalidate()
+        native.recoverAll(ev)
+        send('sources:changed', {})
+      })
     }
   })
 
@@ -1854,7 +1850,6 @@ if (!gotLock) {
   app.on('before-quit', (e) => {
     quitting = true
     globalShortcut.unregisterAll()
-    shutdownForeground()
 
     // ffmpeg has to be told to stop, or it keeps writing to the temp folder
     // after we are gone. Hold the quit until it has.

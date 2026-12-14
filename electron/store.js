@@ -52,6 +52,19 @@ async function readJson(file, fallback) {
   }
 }
 
+// Only a genuinely missing file means an empty library. Never let transient
+// I/O failures or a damaged index turn the next save into an overwrite.
+async function readIndex(file) {
+  try {
+    const data = JSON.parse(await fs.readFile(file, 'utf8'))
+    if (!Array.isArray(data)) throw new Error('Índice de biblioteca inválido')
+    return data
+  } catch (error) {
+    if (error.code === 'ENOENT') return []
+    throw error
+  }
+}
+
 const fileQueues = new Map()
 function serialFile(file, fn) {
   const job = (fileQueues.get(file) || Promise.resolve()).then(fn, fn)
@@ -61,7 +74,7 @@ function serialFile(file, fn) {
 function writeJson(file, data) { return serialFile(file, () => writeJsonUnlocked(file, data)) }
 async function mutateJson(file, fn) {
   return serialFile(file, async () => {
-    const next = fn(await readJson(file, []))
+    const next = fn(await readIndex(file))
     await writeJsonUnlocked(file, next)
   })
 }
@@ -224,7 +237,7 @@ async function ensureDirs() {
 const indexPath = async () => path.join(await getClipsDir(), 'index.json')
 
 async function listClips() {
-  const clips = await readJson(await indexPath(), [])
+  const clips = await readIndex(await indexPath())
   return clips.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
 }
 
@@ -250,7 +263,7 @@ const shotsDir = async () => path.join(await getClipsDir(), 'Capturas')
 const shotsIndexPath = async () => path.join(await shotsDir(), 'index.json')
 
 async function listShots() {
-  const shots = await readJson(await shotsIndexPath(), [])
+  const shots = await readIndex(await shotsIndexPath())
   return shots.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
 }
 

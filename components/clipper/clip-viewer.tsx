@@ -403,12 +403,12 @@ export function ClipViewer() {
     <>
       <Dialog open={!!clip} onOpenChange={(o) => { if (busy) return; if (!o) { if (clip && api && !clip.savedEdit) void api.setMix(clip.id, mix).then(() => refreshClips()).catch(() => {}); setViewingClipId(null) } }}>
         <DialogContent
-          className="flex h-[94vh] max-h-[94vh] w-[min(1150px,96vw)] flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
+          className="clip-viewer flex h-[94vh] max-h-[94vh] w-[min(1150px,96vw)] flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
           showCloseButton
         >
           {clip && (
             <>
-              <DialogHeader inert={busy === 'inputs'} className="shrink-0 border-b px-5 py-3.5 text-left">
+              <DialogHeader inert={busy === 'inputs'} className="clip-heading shrink-0 border-b px-5 py-3.5 text-left">
                 <div className="flex items-start justify-between gap-4 pr-8">
                   <div className="flex min-w-0 flex-col gap-1">
                     {editingTitle ? (
@@ -486,7 +486,7 @@ export function ClipViewer() {
                     data-editing-original={editingOriginal}
                     data-saved-input-prefs={JSON.stringify(clip.savedEdit?.prefs ?? null)}
                     src={src ?? undefined}
-                    className="absolute inset-0 h-full w-full bg-black object-cover"
+                    className="absolute inset-0 h-full w-full bg-black object-contain"
                     onLoadedMetadata={onLoaded}
                     onDurationChange={onLoaded}
                     onTimeUpdate={onTimeUpdate}
@@ -503,7 +503,7 @@ export function ClipViewer() {
                   <ProgressBar current={current} duration={duration} onSeek={seek} />
                 </div>
 
-                <div className="flex shrink-0 items-center gap-3 px-3 py-2.5">
+                <div className="clip-playback flex shrink-0 items-center gap-3 px-3 py-2.5">
                   <button
                     type="button"
                     onClick={togglePlay}
@@ -601,7 +601,7 @@ export function ClipViewer() {
               </div>
 
               {/* ---------- timeline + actions ---------- */}
-              <div inert={busy === 'inputs'} className="flex shrink-0 flex-col gap-3 border-t px-5 py-3.5">
+              <div inert={busy === 'inputs'} className="clip-editor flex shrink-0 flex-col gap-3 border-t px-5 py-3.5">
                 <TrimBar
                   duration={duration}
                   current={current}
@@ -616,7 +616,7 @@ export function ClipViewer() {
 
                 {api && <div inert={savedPlayback}><AudioLayers key={clip.id} clip={savedPlayback ? { ...clip, micFile: null, audioApps: [] } : clip} api={api} mix={savedPlayback ? DEFAULT_MIX : mix} setMix={setMix} videoRef={videoRef} src={src} volume={volume} muted={muted} /></div>}
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 overflow-x-auto whitespace-nowrap">
                   {isTrimmed && (
                     <span className="flex items-center gap-1.5 font-mono text-xs text-signal">
                       <Scissors className="size-3.5" aria-hidden />

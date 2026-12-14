@@ -26,17 +26,15 @@ export function ContinuousControls() {
   }, [c.state.status])
   React.useEffect(() => {
     if (!c.open) return
-    setName(settings.continuousName || `Grabación ${new Date().toLocaleDateString('sv')} ${new Date().toTimeString().slice(0, 8).replaceAll(':', '-')}`)
-    setDirectory(settings.continuousDir || settings.clipsDir || '')
-    setSource(matchSourceIdentity(sources, settings.continuousSource)?.id || '')
-  }, [c.open])
-  const beginDialog = async () => {
-    await refreshSources()
+    void refreshSources()
     setName(settings.continuousName || `Grabación ${new Date().toLocaleDateString('sv')} ${new Date().toTimeString().slice(0, 8).replaceAll(':', '-')}`)
     setDirectory(settings.continuousDir || settings.clipsDir || '')
     setSource('')
-    c.setOpen(true)
-  }
+  }, [c.open])
+  React.useEffect(() => {
+    if (c.open) setSource(current => current || matchSourceIdentity(sources, settings.continuousSource)?.id || '')
+  }, [c.open, sources, settings.continuousSource])
+  const beginDialog = () => c.setOpen(true)
   if (!isDesktop) return null
   const chosen = sources.find(s => s.id === source)
   const elapsed = c.state.startWall ? (now - c.state.startWall) / 1000 : 0

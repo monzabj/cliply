@@ -130,7 +130,7 @@ export function TrimBar({ duration, current, range, onRangeChange, onSeek, films
           // button held means the drag is over.
           if (dragging && e.buttons === 0) endDrag()
         }}
-        className={cn('relative my-1 h-16 touch-none rounded-lg border bg-muted', dragging && 'select-none')}
+        className={cn('clip-strip relative my-1 h-16 touch-none rounded-lg border bg-muted', dragging && 'select-none')}
       >
         <div
           onPointerDown={beginDrag('scrub')}

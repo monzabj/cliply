@@ -54,8 +54,11 @@ function setDisplayResolver(fn) { resolveDisplay = fn }
 /** DXGI outputs ddagrab can open, in its own index order, with their sizes. */
 async function listOutputs() {
   if (outputsCache) return outputsCache
-  const found = []
-  for (let idx = 0; idx < 8; idx++) {
+  const found = require('./clipper_core.node').monitors()
+    .filter(m => Number.isInteger(m.outputIdx))
+    .map(m => ({ idx: m.outputIdx, width: m.width, height: m.height, devicePath: m.devicePath }))
+  // Keep probing as a fallback for drivers that do not expose an HMONITOR.
+  if (!found.length) for (let idx = 0; idx < 8; idx++) {
     const r = await runCapture(
       ['-loglevel', 'verbose', '-f', 'lavfi', '-i', `ddagrab=output_idx=${idx}:framerate=1`, '-frames:v', '1', '-f', 'null', '-'],
       10000,
@@ -64,7 +67,7 @@ async function listOutputs() {
     if (!m) break
     found.push({ idx, width: Number(m[2]), height: Number(m[3]) })
   }
-  outputsCache = found
+  if (found.length) outputsCache = found
   log.write('nativo', `salidas DXGI: ${found.map((o) => `#${o.idx} ${o.width}x${o.height}`).join(', ') || 'ninguna'}`)
   return found
 }
@@ -106,11 +109,15 @@ function selectFingerprint(scores) {
  * almost always; two identical monitors are told apart by comparing what each
  * one is showing against Electron's own thumbnail of the display.
  */
-async function outputForDisplay(displayId, width, height) {
-  const key = `${displayId}|${width}x${height}`
+async function outputForDisplay(displayId, width, height, devicePath) {
+  const key = `${devicePath}|${displayId}|${width}x${height}`
   if (mapCache.has(key)) return mapCache.get(key)
 
   const outputs = await listOutputs()
+  if (devicePath && outputs.some(o => o.devicePath)) {
+    const matches = outputs.filter(o => o.devicePath?.toLowerCase() === devicePath.toLowerCase())
+    return matches.length === 1 ? matches[0].idx : null
+  }
   const same = outputs.filter((o) => o.width === width && o.height === height)
   let picked = null
   if (same.length === 1) picked = same[0].idx
@@ -234,6 +241,7 @@ class Ring {
       this.restartTimer = null
       if (this.stopping) return
       void this.start().catch(err => {
+        invalidateOutputs()
         this.lastError = err.message
         log.write('nativo', `${this.sessionId}: recuperando (${err.message})`)
         this.scheduleRestart()
@@ -280,7 +288,7 @@ class Ring {
       this.source = await resolveDisplay(this.opts.sourceRef || { type: 'screen', displayId: this.opts.displayId, width: this.opts.width, height: this.opts.height })
       if (!this.source) throw new Error('la pantalla configurada no está disponible')
       const { displayId, width, height } = this.source
-      this.opts.outputIdx = await outputForDisplay(displayId, width, height)
+      this.opts.outputIdx = await outputForDisplay(displayId, width, height, this.source.devicePath)
       if (this.opts.outputIdx === null) throw new Error('no se pudo identificar la salida de la pantalla')
     }
     if (this.stopping) throw new Error('captura detenida')
@@ -378,26 +386,6 @@ class Ring {
     if (this.dir) await removeRingDir(this.dir).catch(() => {})
   }
 
-  /** Segments on disk, oldest first, including the one still being written. */
-  async segments() {
-    const csv = await fs.readFile(path.join(this.dir, 'list.csv'), 'utf8').catch(() => '')
-    const closed = csv
-      .split(/\r?\n/)
-      .filter(Boolean)
-      .map((l) => {
-        const [name, s, e] = l.split(',')
-        return { name, start: Number(s), end: Number(e) }
-      })
-    const last = closed[closed.length - 1]
-    const nextIdx = last ? (Number(/(\d+)/.exec(last.name)[1]) + 1) % this.wrap : 0
-    const current = {
-      name: `seg${String(nextIdx).padStart(3, '0')}.ts`,
-      start: last ? last.end : 0,
-      end: Infinity,
-    }
-    return [...closed, current]
-  }
-
   /**
    * Copies the slice covering [endWall - durationSec, endWall] into `outTs`.
    * Returns where the clip opens inside that file and on the wall clock.
@@ -417,25 +405,10 @@ class Ring {
     }
     if (generation !== this.gen || this.status().status !== 'recording') throw new Error('CAPTURE_RECOVERING: se reinició la captura')
     const end = Math.min((endWall - this.offset) / 1000, this.lastOutTime)
-    const want = Math.max(0, end - durationSec)
-    const segs = (await this.segments()).filter((s) => s.end > want && s.start < end)
-    if (!segs.length) throw new Error('el buffer está vacío')
-
-    // Never open before the oldest segment still on disk.
-    const startAt = Math.max(want, segs[0].start)
-    const keyframe = Math.floor(startAt / KEYFRAME_SEC + 1e-6) * KEYFRAME_SEC
-
-    // Copy fast, before the ring wraps around onto these files.
-    const parts = []
-    for (const s of segs) parts.push(await fs.readFile(path.join(this.dir, s.name)).catch(() => null))
-    if (parts.some((p) => !p)) throw new Error('un segmento desapareció mientras se copiaba')
-    await fs.writeFile(outTs, Buffer.concat(parts))
-
-    return {
-      vRel: keyframe - segs[0].start,
-      dur: end - keyframe,
-      startWall: this.offset + keyframe * 1000,
-    }
+    const core = require('./clipper_core.node')
+    const slice = await core.cutRing(this.dir, outTs, this.wrap, this.offset, end, durationSec)
+    if (generation !== this.gen || this.stopping) throw new Error('CAPTURE_RECOVERING: se reinició la captura')
+    return slice
   }
 }
 
@@ -454,7 +427,7 @@ async function start(sessionId, { displayId, width, height, fps, bitrateMbps, ma
   await stop(sessionId)
   const encoder = await pickEncoder()
   if (!encoder) throw new Error('sin encoder')
-  const outputIdx = await outputForDisplay(displayId, width, height)
+  const outputIdx = await outputForDisplay(displayId, width, height, sourceRef?.devicePath)
   if (outputIdx === null) throw new Error(`no encontré la salida DXGI de ${width}x${height}`)
   const ring = new Ring(sessionId, { outputIdx, displayId, width, height, sourceRef, fps, bitrateMbps, maxSeconds, encoder })
   rings.set(sessionId, ring)

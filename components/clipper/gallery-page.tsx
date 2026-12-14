@@ -2,13 +2,13 @@
 
 import * as React from 'react'
 import { registerMediaRelease, releaseClipMedia, unloadMedia } from '@/lib/clipper/media-release'
-import { Check, Copy, Film, FolderInput, FolderOpen, Image as ImageIcon, Monitor, Play, Search, Trash2, Volume2, VolumeX, X } from 'lucide-react'
+import { Check, Copy, Film, LoaderCircle, FolderInput, FolderOpen, Image as ImageIcon, Monitor, Play, Search, Trash2, Volume2, VolumeX, X } from 'lucide-react'
 import type { ClipBatchAction } from '@/lib/clipper/api'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Kbd } from '@/components/ui/kbd'
 import { cn } from '@/lib/utils'
-import { useClipper } from '@/lib/clipper/provider'
+import { useLibrary } from '@/lib/clipper/provider'
 import { formatDuration } from '@/lib/clipper/hotkeys'
 import type { ClipMeta, LibraryItem, ShotMeta } from '@/lib/clipper/types'
 import { toast } from 'sonner'
@@ -91,9 +91,9 @@ function sourceKeyOf(item: LibraryItem) {
   return item.source.app || item.source.sessionName || item.source.name || ''
 }
 
-export function GalleryPage() {
-  const { api, clips, shots, clipsLoading, isDesktop, setViewingClipId, setPage, settings, updateSettings, refreshClips } =
-    useClipper()
+export const GalleryPage = React.memo(function GalleryPage() {
+  const { api, clips, shots, clipsLoading, libraryError, refreshLibrary, isDesktop, setViewingClipId, setPage, settings, updateSettings, refreshClips } =
+    useLibrary()
   const t = useT()
   const dayLabelOf = useDayLabel()
   const [query, setQuery] = React.useState('')
@@ -443,7 +443,19 @@ export function GalleryPage() {
           if (!suppressClick.current || event.detail === 0) toggleClip(card.dataset.clipId!)
           suppressClick.current = false
         }}>
-        {!clipsLoading && library.length === 0 && (
+        {clipsLoading && library.length === 0 && (
+          <div role="status" className="flex min-h-[50vh] items-center justify-center gap-3 text-sm text-muted-foreground">
+            <LoaderCircle className="size-5 text-signal motion-safe:animate-spin" aria-hidden />
+            {t('gallery.loading')}
+          </div>
+        )}
+        {!clipsLoading && libraryError && (
+          <div role="alert" className="flex items-center justify-center gap-3 p-5 text-sm">
+            {t('gallery.loadError')}
+            <Button size="sm" variant="outline" onClick={() => void refreshLibrary().catch(() => {})}>{t('gallery.retry')}</Button>
+          </div>
+        )}
+        {!clipsLoading && !libraryError && library.length === 0 && (
           <div className="flex min-h-[55vh] flex-col items-center justify-center gap-4 px-6 text-center">
             <div className="flex size-14 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
               <Film className="size-6" aria-hidden />
@@ -473,7 +485,7 @@ export function GalleryPage() {
           </div>
         )}
 
-        {library.length > 0 && filtered.length === 0 && (
+        {!clipsLoading && library.length > 0 && filtered.length === 0 && (
           <div className="flex min-h-[35vh] flex-col items-center justify-center gap-2 text-center">
             <h2 className="text-sm font-medium">{t('gallery.noMatches')}</h2>
             <p className="text-sm text-muted-foreground">
@@ -521,7 +533,7 @@ export function GalleryPage() {
       <ShotViewer shotId={viewingShotId} onClose={() => setViewingShotId(null)} />
     </div>
   )
-}
+})
 
 /** A pointer just passing over a card does not start anything for this long. */
 const HOVER_INTENT_MS = 150
@@ -542,7 +554,7 @@ function stopPreview(el: HTMLVideoElement) {
 }
 
 function ClipCard({ clip, onOpen, selecting, selected, onSelect }: { clip: ClipMeta; onOpen: () => void; selecting: boolean; selected: boolean; onSelect?: () => void }) {
-  const { api, deleteClip, renameClip, settings } = useClipper()
+  const { api, deleteClip, renameClip, settings } = useLibrary()
   const t = useT()
   const relativeOf = useRelativeDate()
   const thumb = api?.getThumbnailUrl(clip) ?? null
@@ -696,7 +708,7 @@ function ClipCard({ clip, onOpen, selecting, selected, onSelect }: { clip: ClipM
       >
         {thumb && (
           // eslint-disable-next-line @next/next/no-img-element
-          <img
+          <img loading="lazy" decoding="async"
             src={thumb}
             alt=""
             className={cn('size-full object-cover transition-opacity duration-200', playing && 'opacity-0')}
@@ -800,7 +812,7 @@ ${t('gallery.renameHint')}`}
 }
 
 function ShotCard({ shot, onOpen }: { shot: ShotMeta; onOpen: () => void }) {
-  const { api, deleteShot, renameShot } = useClipper()
+  const { api, deleteShot, renameShot } = useLibrary()
   const t = useT()
   const relativeOf = useRelativeDate()
   const thumb = api?.getShotThumbUrl(shot) ?? null
@@ -834,7 +846,7 @@ function ShotCard({ shot, onOpen }: { shot: ShotMeta; onOpen: () => void }) {
       >
         {(thumb || full) && (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={thumb ?? full ?? ''} alt="" className="size-full object-cover" />
+          <img loading="lazy" decoding="async" src={thumb ?? full ?? ''} alt="" className="size-full object-cover" />
         )}
         <span className="absolute bottom-2 left-2 flex items-center gap-1 rounded bg-background/85 px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted-foreground backdrop-blur">
           <ImageIcon className="size-3" aria-hidden />

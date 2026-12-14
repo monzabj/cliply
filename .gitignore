@@ -24,3 +24,5 @@ node_modules
 /electron/input/InputWorker.exe
 /electron/audio/AudioWorker.exe
 /.test-artifacts/
+/native/target/
+/electron/clipper_core.node

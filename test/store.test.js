@@ -55,6 +55,18 @@ test('concurrent preference saves are atomic and pins survive a restart', async 
   } finally { await f.cleanup() }
 })
 
+test('failed index reads cannot silently replace an existing library', async () => {
+  const f = await fixture()
+  try {
+    const file = path.join(f.dir, 'clips', 'index.json')
+    await fs.writeFile(file, '[{"id":"saved"')
+    await assert.rejects(f.store.listClips())
+    await assert.rejects(f.store.upsertClip({ id: 'new', fileName: 'new.mp4' }))
+    assert.equal(await fs.readFile(file, 'utf8'), '[{"id":"saved"')
+    await fs.writeFile(file, '[{"id":"saved"}]')
+    assert.equal((await f.store.listClips())[0].id, 'saved')
+  } finally { await f.cleanup() }
+})
 test('continuous shortcuts default to unassigned and equal basenames in separate folders retain distinct index entries', async () => {
   const f = await fixture()
   try {

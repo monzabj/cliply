@@ -2,6 +2,34 @@
 @import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
 
+
+.clip-viewer .clip-editor {
+  max-height: 36vh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.clip-editor > * { flex-shrink: 0; }
+.clip-viewer .clip-stage { min-width: 0; }
+@media (max-height: 850px), (max-width: 1050px) {
+  .clip-viewer { height: 97dvh; max-height: 97dvh; width: 98vw; }
+  .clip-viewer .clip-heading { padding: 8px 14px; }
+  .clip-viewer .clip-editor { padding: 8px 18px; gap: 6px; }
+  .clip-viewer .clip-strip { height: clamp(32px, 6vh, 50px); }
+  .clip-viewer .clip-playback { padding-block: 3px; }
+}
+@media (max-height: 680px) {
+  .clip-viewer .clip-editor { max-height: 28vh; }
+  .clip-viewer .clip-heading [data-slot="dialog-description"] { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes clip-appear {
+    from { opacity: 0; transform: translateY(3px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .clip-stage-video, .clip-editor, .tile-empty img { animation: clip-appear 160ms ease-out; }
+  .tile-empty img { transition: opacity 140ms ease; }
+}
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {

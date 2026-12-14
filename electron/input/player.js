@@ -12,7 +12,17 @@ function mount() {
     .ci-button[aria-pressed=true]{color:#a2f3be;border-color:#70ba89}.ci-button:disabled{opacity:.5;cursor:default}
     .ci-panel{position:absolute;bottom:40px;left:0;width:320px;padding:18px;background:#1a1c23;color:#eef0f5;border:1px solid #424550;border-radius:12px;box-shadow:0 8px 32px #0009;line-height:1.5}
     .ci-panel p{font-size:12px;color:#acb2c3;margin:8px 0 14px}.ci-panel label{display:flex;gap:10px;align-items:center;font-size:13px;font-weight:600}.ci-panel input{accent-color:#95eeb0}.ci-status{font-size:11px;color:#9da8ba;margin-top:12px}
-    .ci-controls{display:flex;flex-shrink:0;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 12px;background:#14161c;border-bottom:1px solid #30333c;font:12px system-ui;color:#b2b7c6}
+    .ci-controls{display:flex;flex-shrink:0;align-items:center;gap:8px;overflow-x:auto;scrollbar-width:thin;white-space:nowrap;padding:5px 10px;background:#14161c;border-bottom:1px solid #30333c;font:12px system-ui;color:#b2b7c6}
+    .ci-controls>*{flex-shrink:0}
+    .ci-controls .ci-message{flex-shrink:1;min-width:0;text-overflow:ellipsis;overflow:hidden}
+    @media(max-width:1120px){
+      .ci-controls{gap:5px;padding:4px 6px}
+      .ci-controls select,.ci-controls .ci-button{padding:5px 6px}
+      .ci-controls .ci-scale input{width:60px}
+    }
+    .ci-controls:has(.ci-toggle[aria-pressed=false])>:not(.ci-toggle,.ci-save,.ci-restore,.ci-message){display:none}
+    .ci-controls .ci-save{background:#ffb400;color:#17130a;border-color:#ffb400;font-weight:600}
+    .ci-controls .ci-save:hover{background:#ffca47}
     .ci-overlay{position:absolute;z-index:12;pointer-events:none;filter:drop-shadow(0 2px 4px #0007);touch-action:none}
     .ci-overlay[hidden],.ci-surface[hidden]{display:none}.ci-surface,.ci-surface>svg,.ci-canvas{width:100%;height:100%;display:block}
     .ci-overlay.ci-editing{pointer-events:auto;cursor:move;outline:2px dashed #9af1b8;outline-offset:0;border-radius:8px;background:#15253455}
@@ -50,12 +60,27 @@ function mount() {
   }
   refresh()
   const players = new Map()
-  setInterval(() => {
-    if (!document.hidden) refresh()
-    for (const [video, player] of players) if (!video.isConnected) { player.destroy(); players.delete(video) }
-    for (const video of document.querySelectorAll('.clip-stage-video video')) {
-      if (!players.has(video)) players.set(video, attachPlayer(video))
-      players.get(video).checkSource()
+  // Only the viewer mounts a video inside .clip-stage-video. A gallery may
+  // contain thousands of cards, so avoid repeatedly scanning the document.
+  function attach(video) {
+    if (!video.matches('.clip-stage-video video') || players.has(video)) return
+    const player = attachPlayer(video)
+    players.set(video, player)
+    const observer = new MutationObserver(() => {
+      if (video.isConnected) return
+      observer.disconnect()
+      player.destroy()
+      players.delete(video)
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+  }
+  document.querySelectorAll('.clip-stage-video video').forEach(attach)
+  document.addEventListener('loadstart', event => {
+    if (event.target instanceof HTMLVideoElement) {
+      attach(event.target)
+      players.get(event.target)?.checkSource()
     }
-  }, 600)
+  }, true)
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh() })
+  setInterval(() => { if (!document.hidden) refresh() }, 4000)
 }

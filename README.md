@@ -6,6 +6,8 @@ Local, ad-free game clipping for PC. Keeps a rolling buffer of your screen or a 
 
 ## Run the desktop app
 
+Windows development requires the stable x64 Rust MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. `pnpm build:native` builds the Rust module and both Windows helpers. Run it before `pnpm test` on a fresh checkout. Desktop builds and `pnpm electron:dev` include this step. End users only need the installer.
+
 ```bash
 pnpm install
 pnpm electron:dev        # Next.js dev server + Electron window with HMR
@@ -32,6 +34,8 @@ Build it with `pnpm build:online-installer` when its own code changes. Run
 SHA-256 check without running setup.
 
 ## How it works
+
+The Windows build uses a Rust Node-API module in `native/` for physical monitor discovery, DXGI output matching, foreground process names, streaming clip assembly and multi-process PCM mixing. The shell and editor still use Electron and React. A native cut uses a 256 KiB copy buffer. If the native encoder stays unavailable for 20 seconds, Clipper tries Chromium for that same display. A stalled desktop MediaRecorder retries after 12 seconds without data. Closed auto-armed windows retry silently. New footage starts filling the buffer after reconnection.
 
 - **Capture (screens)** — ffmpeg reads the desktop with DXGI Desktop Duplication (`ddagrab`) and encodes on the GPU (NVENC, AMF, Quick Sync, or x264 as a last resort) into a ring of 2-second MPEG-TS segments in the temp folder (`electron/native-recorder.js`). A clip is the last few segments joined byte for byte — one continuous encoder stream, so no seams and no frames lost to restarts. Chromium's own screen capture tops out around 30–40 fps on many machines (it falls back to GDI whenever duplication fails, e.g. on virtual displays such as Parsec's); this path holds a steady 60.
 - **Capture (windows, fallback)** — window sources, and any machine where ffmpeg cannot start, use Chromium's `getDisplayMedia` + `MediaRecorder` with Windows Graphics Capture enabled. Set `CLIPPER_NO_NATIVE=1` to force this path when diagnosing.

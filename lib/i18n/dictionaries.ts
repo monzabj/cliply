@@ -22,7 +22,7 @@ export const en = {
   'status.starting': 'Starting…',
   'status.armed': 'Recording buffer',
   'status.saving': 'Saving clip',
-  'status.buffered': '{n}s buffered',
+  'status.buffered': '{n} buffered',
   'status.prompt': 'Arm capture, then press {key} in-game.',
   'status.sessions': '{n} sessions recording',
 
@@ -67,6 +67,9 @@ export const en = {
   'gallery.search': 'Search game, window, title…',
   'gallery.searchLabel': 'Search clips',
   'gallery.openFolder': 'Open folder',
+  'gallery.loading': 'Loading library…',
+  'gallery.loadError': 'Could not load the entire library.',
+  'gallery.retry': 'Retry',
   'gallery.empty': 'No clips yet',
   'gallery.emptyDesc': 'Arm the capture on a screen or window, then press {key} while you play to save the last {d}.',
   'gallery.goCapture': 'Go to capture',
@@ -380,7 +383,7 @@ export const es: Record<DictKey, string> = {
   'status.starting': 'Arrancando…',
   'status.armed': 'Grabando buffer',
   'status.saving': 'Guardando clip',
-  'status.buffered': '{n}s en memoria',
+  'status.buffered': '{n} en memoria',
   'status.prompt': 'Armá la captura y después apretá {key} mientras jugás.',
   'status.sessions': '{n} sesiones grabando',
 
@@ -425,6 +428,9 @@ export const es: Record<DictKey, string> = {
   'gallery.search': 'Buscar juego, ventana, título…',
   'gallery.searchLabel': 'Buscar clips',
   'gallery.openFolder': 'Abrir carpeta',
+  'gallery.loading': 'Cargando biblioteca…',
+  'gallery.loadError': 'No se pudo cargar toda la biblioteca.',
+  'gallery.retry': 'Reintentar',
   'gallery.empty': 'Todavía no hay clips',
   'gallery.emptyDesc':
     'Armá la captura en una pantalla o ventana y apretá {key} mientras jugás para guardar los últimos {d}.',
