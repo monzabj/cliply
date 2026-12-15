@@ -53,7 +53,10 @@ export function TopBar() {
       {recovering.length > 0 && (
         <div role="status" data-capture-recovering className="flex shrink-0 items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-5 py-2 text-xs">
           <TriangleAlert className="size-3.5 shrink-0 text-amber-500" aria-hidden />
-          {t('top.recovering', { names: recovering.map(s => s.name).join(' · ') })}
+          <span>
+            {t('top.recovering', { names: recovering.map(s => s.name).join(' · ') })}
+            {recovering.some(s => (s.retainedSeconds ?? 0) >= .1) && ` ${t('top.retained')}`}
+          </span>
         </div>
       )}
       <header className="relative flex h-16 shrink-0 items-center gap-4 border-b bg-surface/60 px-5">

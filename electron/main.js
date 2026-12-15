@@ -1232,7 +1232,7 @@ function registerIpc() {
           }
         }
 
-        return registerSavedClip({
+        const clip = await registerSavedClip({
           id,
           clipsDir,
           fileName,
@@ -1244,8 +1244,9 @@ function registerIpc() {
           micFile,
           inputTrack,
           audioSnapshot,
-          note: `nativo, ${Date.now() - payload.endWall}ms`,
+          note: `nativo, ${Date.now() - payload.endWall}ms${cut.interrupted ? ', tramo antes de la interrupción' : ''}`,
         })
+        return cut.interrupted ? { ...clip, captureInterrupted: true } : clip
       })
     } finally {
       savingFiles.delete(fileName)

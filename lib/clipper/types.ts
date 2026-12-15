@@ -136,6 +136,7 @@ export interface ContinuousState { id?: string; status: 'idle'|'preparing'|'reco
 export const DEFAULT_MIX: AudioMix = { game: 1, mic: 1, gameMuted: false, micMuted: false }
 
 export interface ClipMeta {
+  captureInterrupted?: boolean
   id: string
   fileName: string
   title: string
@@ -218,6 +219,8 @@ export interface NativeStatus {
   bufferedSeconds: number
   bufferedBytes: number
   generation: number
+  retainedSeconds?: number
+  unstable?: boolean
   error: string | null
   source: CaptureSource | null
 }

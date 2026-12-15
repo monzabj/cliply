@@ -35,6 +35,7 @@ export interface SessionView {
   sourceLabel: string | null
   bufferedSeconds: number
   bufferedBytes: number
+  retainedSeconds?: number
   codec: string | null
   error: string | null
 }
@@ -440,7 +441,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
       const generation = (armGeneration.current.get(id) || 0) + 1
       armGeneration.current.set(id, generation)
       const cancelled = () => armGeneration.current.get(id) !== generation || !desiredSessions.current.has(id)
-      patchView(id, { status: 'starting', error: null })
+      patchView(id, { status: 'starting', error: null, retainedSeconds: 0 })
 
       await serialize(async () => {
         if (cancelled()) return
@@ -635,7 +636,11 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
 
       if (targets.some(([, rt]) => rt.native)) {
         const health = await api.nativeStatus()
-        const unavailable = targets.filter(([id, rt]) => rt.native && health.find(h => h.sessionId === id)?.status !== 'recording')
+        const unavailable = targets.filter(([id, rt]) => {
+          if (!rt.native) return false
+          const capture = health.find(h => h.sessionId === id)
+          return capture?.status !== 'recording' && !(capture?.retainedSeconds && capture.retainedSeconds >= .1)
+        })
         if (unavailable.length) {
           for (const [id] of unavailable) patchView(id, { status: 'starting', bufferedSeconds: 0, bufferedBytes: 0, error: t('toast.captureRecovering') })
           // The watchdog owns recovery. Repeated hotkeys must not reset a warming encoder.
@@ -701,7 +706,9 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
         const first = saved[0]
         toast.success(t('toast.clipSaved', { d: formatDuration(first.durationSec) }), {
           id: savingToast,
-          description: saved.length > 1 ? saved.map((c) => c.source.sessionName ?? c.title).join(' · ') : first.title,
+          description: saved.some(clip => clip.captureInterrupted)
+            ? t('toast.savedBeforeInterruption')
+            : saved.length > 1 ? saved.map(c => c.source.sessionName ?? c.title).join(' · ') : first.title,
           action: {
             label: t('toast.view'),
             onClick: () => {
@@ -732,7 +739,14 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
     try {
       let sessionId = hotkey.sessionId ?? null
       if (hotkey.pinned && hotkey.target) {
-        const resolved = await api.resolveSource(hotkey.target)
+        const target = hotkey.target
+        const path = target.type === 'screen' ? target.devicePath?.toLowerCase() : null
+        // An armed native session has already resolved its physical monitor.
+        // Listing capture sources again can stall during a fullscreen switch.
+        const live = path ? [...runtimes.current.values()].find(runtime =>
+          runtime.native && runtime.source?.devicePath?.toLowerCase() === path
+        )?.source : null
+        const resolved = live ?? await api.resolveSource(target)
         if (!resolved) { toast.warning(t('toast.pinnedMissing', { key: hotkey.accelerator })); return }
         const settings = settingsRef.current
         const configured = settings.sessions.map(s => ({ ...s.source, session: s })).filter(s => s.type)
@@ -841,8 +855,9 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
             const recording = h?.status === 'recording'
             if (recording) rt.native.unhealthySince = undefined
             else rt.native.unhealthySince ??= Date.now()
-            if (canRestart && rt.native.unhealthySince && Date.now() - rt.native.unhealthySince >= 20000) {
-              api.log('captura', 'Sin video nativo durante 20 s. Reintentando con Chromium ' + id)
+            const stuck = rt.native.unhealthySince && Date.now() - rt.native.unhealthySince >= 20000
+            if (canRestart && (stuck || h?.unstable)) {
+              api.log('captura', `${h?.unstable ? 'Reinicios repetidos de DXGI' : 'Sin video nativo durante 20 s'}. Reintentando con Chromium ${id}`)
               disarmSession(id)
               void armSession(id, true, true)
               continue
@@ -851,6 +866,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
             patchView(id, {
               status: savingSessions.current.has(id) ? 'saving' : recording ? 'armed' : 'starting',
               bufferedSeconds: h?.bufferedSeconds || 0, bufferedBytes: h?.bufferedBytes || 0,
+              retainedSeconds: h?.retainedSeconds || 0,
               error: recording ? null : t('toast.captureRecovering'),
             })
           } else if (rt.recorder) patchView(id, {

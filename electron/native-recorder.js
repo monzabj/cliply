@@ -26,6 +26,8 @@ const SEGMENT_SEC = 2
 // Keyframes on a fixed half-second grid, so a clip can open on an exact
 // keyframe without re-encoding and the audio can be cut to the same instant.
 const KEYFRAME_SEC = 0.5
+const INTERRUPTIONS_WINDOW_MS = 45000
+const INTERRUPTIONS_BEFORE_FALLBACK = 3
 
 const RING_ROOT = path.join(process.env.CLIPPER_TEST_DATA || os.tmpdir(), 'clipper-ring')
 async function removeRingDir(dir) {
@@ -218,8 +220,14 @@ class Ring {
     this.lastFrameAt = 0
     this.lastError = null
     this.source = null
+    this.previous = null
+    this.readers = new Map()
+    this.interruptions = []
     this.watchdog = setInterval(() => {
-      if (!this.stopping && !this.startPromise && this.proc && Date.now() - this.lastFrameAt > 5000) this.recover('sin frames recientes')
+      this.expirePrevious()
+      if (!this.stopping && !this.startPromise && this.proc && Date.now() - this.lastFrameAt > 5000) {
+        this.recover('sin frames recientes', true)
+      }
     }, 2000)
     this.watchdog.unref?.()
   }
@@ -250,15 +258,53 @@ class Ring {
     this.restartTimer.unref?.()
   }
 
-  recover(reason = 'cambio de pantalla') {
+  async discard(dir) {
+    if (!dir || dir === this.dir || dir === this.previous?.dir || this.readers.has(dir)) return
+    await removeRingDir(dir).catch(() => {})
+  }
+
+  retainedSeconds(buffer, time) {
+    if (!buffer || time <= buffer.offset) return 0
+    const end = Math.min((time - buffer.offset) / 1000, buffer.lastOutTime)
+    const start = Math.max(0, buffer.lastOutTime - this.opts.maxSeconds, (time - buffer.offset) / 1000 - this.opts.maxSeconds)
+    return Math.max(0, end - start)
+  }
+
+  expirePrevious() {
+    if (!this.previous || this.retainedSeconds(this.previous, Date.now()) > 0) return
+    const { dir } = this.previous
+    this.previous = null
+    void this.discard(dir)
+  }
+
+  noteInterruption(now) {
+    this.interruptions = this.interruptions.filter(time => now - time < INTERRUPTIONS_WINDOW_MS)
+    this.interruptions.push(now)
+  }
+
+  seal(interrupted = false) {
+    const now = Date.now()
+    if (this.dir && this.offset !== null && this.lastOutTime >= KEYFRAME_SEC) {
+      const previous = this.previous
+      const buffer = { dir: this.dir, offset: this.offset, lastOutTime: this.lastOutTime }
+      if (this.retainedSeconds(buffer, now) >= this.retainedSeconds(previous, now)) {
+        this.previous = buffer
+        void this.discard(previous?.dir)
+      }
+      if (interrupted) this.noteInterruption(now)
+    }
+    this.offset = null
+    this.lastOutTime = 0
+    this.lastFrameAt = 0
+  }
+
+  recover(reason = 'cambio de pantalla', interrupted = false) {
     if (this.stopping || this.startPromise) return
     invalidateOutputs()
     this.lastError = reason
     const proc = this.proc
     this.proc = null
-    this.offset = null
-    this.lastOutTime = 0
-    this.lastFrameAt = 0
+    this.seal(interrupted)
     try { proc?.kill() } catch {}
     if (this.restartTimer) clearTimeout(this.restartTimer)
     this.restartTimer = null
@@ -266,10 +312,13 @@ class Ring {
   }
 
   status() {
-    const healthy = Boolean(this.proc && this.offset !== null && this.lastOutTime > 0 && Date.now() - this.lastFrameAt <= 5000)
+    const now = Date.now()
+    const healthy = Boolean(this.proc && this.offset !== null && this.lastOutTime > 0 && now - this.lastFrameAt <= 5000)
     const bufferedSeconds = healthy ? Math.min(this.opts.maxSeconds, this.lastOutTime) : 0
     return { sessionId: this.sessionId, status: healthy ? 'recording' : 'recovering', bufferedSeconds,
       bufferedBytes: bufferedSeconds * this.opts.bitrateMbps * 1000000 / 8,
+      retainedSeconds: this.retainedSeconds(this.previous, now),
+      unstable: this.interruptions.filter(time => now - time < INTERRUPTIONS_WINDOW_MS).length >= INTERRUPTIONS_BEFORE_FALLBACK,
       error: healthy ? null : this.lastError, generation: this.gen, source: this.source }
   }
 
@@ -283,7 +332,7 @@ class Ring {
     this.dir = path.join(RING_ROOT, `${this.sessionId}-${process.pid}-${this.gen}`)
     await removeRingDir(this.dir)
     await fs.mkdir(this.dir, { recursive: true })
-    if (previousDir && previousDir !== this.dir) await removeRingDir(previousDir).catch(() => {})
+    if (previousDir !== this.dir) await this.discard(previousDir)
     if (resolveDisplay) {
       this.source = await resolveDisplay(this.opts.sourceRef || { type: 'screen', displayId: this.opts.displayId, width: this.opts.width, height: this.opts.height })
       if (!this.source) throw new Error('la pantalla configurada no está disponible')
@@ -337,10 +386,8 @@ class Ring {
     const onExit = code => {
       if (this.proc !== proc) return
       this.proc = null
-      this.offset = null
-      this.lastOutTime = 0
-      this.lastFrameAt = 0
       if (this.stopping) return
+      this.seal(true)
       this.lastError = err.trim().split('\n').pop() || `ffmpeg terminó (${code})`
       log.write('nativo', `${this.sessionId}: ${this.lastError}`)
       invalidateOutputs()
@@ -383,7 +430,10 @@ class Ring {
     }
     // A launch still probing the display observes stopping before spawning.
     await this.startPromise?.catch(() => {})
-    if (this.dir) await removeRingDir(this.dir).catch(() => {})
+    const dirs = new Set([this.dir, this.previous?.dir])
+    this.dir = null
+    this.previous = null
+    await Promise.all([...dirs].map(dir => this.discard(dir)))
   }
 
   /**
@@ -391,24 +441,45 @@ class Ring {
    * Returns where the clip opens inside that file and on the wall clock.
    */
   async cut(endWall, durationSec, outTs) {
-    if (this.status().status !== 'recording') {
-      this.recover('buffer no disponible')
-      throw new Error('CAPTURE_RECOVERING: la captura se está recuperando; el buffer vuelve a llenarse cuando llega video')
+    if (this.status().status === 'recording' && endWall > this.offset) {
+      const generation = this.gen
+      // Wait for progress from this generation to cover the key press.
+      const deadline = Date.now() + 800
+      while (generation === this.gen && this.proc && this.offset !== null &&
+        this.offset + this.lastOutTime * 1000 < endWall && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 40))
+      }
+      if (generation === this.gen && this.status().status === 'recording') {
+        return this.cutBuffer(this, endWall, durationSec, outTs)
+      }
     }
-    if (endWall < this.offset) throw new Error('CAPTURE_RECOVERING: la tecla se pulsó antes de que comenzara este buffer')
-    const generation = this.gen
-    // Progress is reported every 250 ms; wait for the stream to reach the moment
-    // the key was pressed, so that moment is in the clip rather than just before it.
-    const deadline = Date.now() + 800
-    while (this.offset + this.lastOutTime * 1000 < endWall && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 40))
+
+    // A DXGI restart creates a new stream. Save the real footage from the
+    // previous stream while it is still recent, without joining resets or gaps.
+    if (!this.stopping && this.retainedSeconds(this.previous, endWall) > 0) {
+      return this.cutBuffer(this.previous, endWall, durationSec, outTs, true)
     }
-    if (generation !== this.gen || this.status().status !== 'recording') throw new Error('CAPTURE_RECOVERING: se reinició la captura')
-    const end = Math.min((endWall - this.offset) / 1000, this.lastOutTime)
-    const core = require('./clipper_core.node')
-    const slice = await core.cutRing(this.dir, outTs, this.wrap, this.offset, end, durationSec)
-    if (generation !== this.gen || this.stopping) throw new Error('CAPTURE_RECOVERING: se reinició la captura')
-    return slice
+    if (this.status().status !== 'recording') this.recover('buffer no disponible')
+    throw new Error('CAPTURE_RECOVERING: todavía no hay video disponible para el momento de la pulsación')
+  }
+
+  async cutBuffer(buffer, endWall, durationSec, outTs, interrupted = false) {
+    const { dir, offset, lastOutTime } = buffer
+    const press = (endWall - offset) / 1000
+    const end = Math.min(press, lastOutTime)
+    const duration = Math.min(end, durationSec - (press - end))
+    if (duration < .1) throw new Error('CAPTURE_RECOVERING: el video guardado en memoria es anterior a este clip')
+    this.readers.set(dir, (this.readers.get(dir) || 0) + 1)
+    try {
+      const core = require('./clipper_core.node')
+      const slice = await core.cutRing(dir, outTs, this.wrap, offset, end, duration)
+      return interrupted ? { ...slice, interrupted: true } : slice
+    } finally {
+      const remaining = this.readers.get(dir) - 1
+      if (remaining) this.readers.set(dir, remaining)
+      else this.readers.delete(dir)
+      await this.discard(dir)
+    }
   }
 }
 

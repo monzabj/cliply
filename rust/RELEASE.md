@@ -1,3 +1,9 @@
+## Clipper 2.4.4 para Windows
+
+En la edición clásica, Clipper conserva el último tramo útil cuando DXGI se interrumpe al cambiar a pantalla completa. Si se pide un clip durante la reconexión, puede guardarse ese tramo. Los segundos sin captura quedan fuera del video.
+
+Si DXGI se reinicia varias veces seguidas, Clipper prueba la captura alternativa en la misma pantalla. El atajo fijado a un monitor que ya está grabando evita volver a enumerar las pantallas cuando puede confirmar su identidad física.
+
 ## Clipper 2.4.3 para Windows
 
 Al tocar **Borrar**, la tarjeta o el visor muestran **¿Seguro?** y un botón rojo en el mismo lugar. El archivo se envía a la papelera al confirmar. Podés cancelar o cerrar el menú para salir de la confirmación.
