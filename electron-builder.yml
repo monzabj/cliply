@@ -15,6 +15,7 @@ asarUnpack:
   - electron/clipper_core.node
   - node_modules/ffmpeg-static/**
   - electron/input/InputWorker.exe
+  - electron/input/ClipperHotkeys.exe
   - electron/audio/AudioWorker.exe
 win:
   icon: build/icon.ico

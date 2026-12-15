@@ -40,14 +40,14 @@ gh release download v2.4.1 -p $native -D $env:RUNNER_TEMP
 if ($LASTEXITCODE -or (Get-FileHash "$env:RUNNER_TEMP/$native").Hash -ne '4cd2d996f0afdb04b327c6d3003d0170f68fa4c82c829b037e5718684fddd814') { throw 'Invalid native 2.4 installer' }
 Install-ClipperBuild "$env:RUNNER_TEMP/$native"
 if ($before -ne ((Get-FileHash -LiteralPath $paths).Hash -join ',')) { throw '2.4 changed library or settings' }
-$classic = 'Clipper-Setup-2.4.3.exe'
-gh release download v2.4.3 -p $classic -D $env:RUNNER_TEMP
-if ($LASTEXITCODE -or (Get-FileHash "$env:RUNNER_TEMP/$classic").Hash -ne 'da80d7c579a1b8150a210784bfdae01f7317e83ebd09bdf767ad3efe94c0deec') { throw 'Invalid classic 2.4.3 installer' }
+$classic = 'Clipper-Setup-2.4.4.exe'
+gh release download v2.4.4 -p $classic -D $env:RUNNER_TEMP
+if ($LASTEXITCODE -or (Get-FileHash "$env:RUNNER_TEMP/$classic").Hash -ne 'd4a4a983e28f9b1443c705ef462aab6c6db575bcf321f330911fa0c404897db2') { throw 'Invalid classic 2.4.4 installer' }
 Install-ClipperBuild "$env:RUNNER_TEMP/$classic"
-if ($before -ne ((Get-FileHash -LiteralPath $paths).Hash -join ',')) { throw '2.4.3 changed library or settings' }
+if ($before -ne ((Get-FileHash -LiteralPath $paths).Hash -join ',')) { throw '2.4.4 changed library or settings' }
 Install-ClipperBuild "dist/Clipper-Setup-$version.exe"
 if ($before -ne ((Get-FileHash -LiteralPath $paths).Hash -join ',')) { throw 'Changed library or settings' }
 if (!(Test-Path "$homeDir/resources/app.asar")) { throw 'Missing original desktop UI' }
-foreach ($file in 'electron/clipper_core.node', 'electron/input/InputWorker.exe', 'electron/audio/AudioWorker.exe', 'node_modules/ffmpeg-static/ffmpeg.exe') {
+foreach ($file in 'electron/clipper_core.node', 'electron/input/InputWorker.exe', 'electron/input/ClipperHotkeys.exe', 'electron/audio/AudioWorker.exe', 'node_modules/ffmpeg-static/ffmpeg.exe') {
     if (!(Test-Path "$homeDir/resources/app.asar.unpacked/$file")) { throw "Missing $file" }
 }

@@ -31,6 +31,7 @@ const medal = require('./medal-import')
 const { autoUpdater } = require('electron-updater')
 const ffmpeg = require('./ffmpeg')
 const native = require('./native-recorder')
+const fullscreenHotkeys = require('./fullscreen-hotkeys')
 const identity = require('./source-identity')
 const displayIdentity = require('./display-identity')
 let monitorIdentities = []
@@ -774,11 +775,43 @@ function send(channel, payload) {
 let currentHotkeys = []
 let hotkeyCapture=false,hotkeyCaptureTimer=null
 let clipHotkeys=[],hotkeyGeneration=0
+let fullscreenBindings = []
 
 // Holding a key a fraction too long makes Windows auto-repeat it, and every
 // repeat used to save another, near-identical clip or screenshot.
 const HOTKEY_REPEAT_MS = 1500
 const lastFired = new Map()
+
+function dispatchHotkey(hk, now = Date.now(), viaRawInput = false) {
+  if (quitting || hotkeyCapture) return
+  if (now - (lastFired.get(hk.accelerator) || 0) < HOTKEY_REPEAT_MS) {
+    log.write('hotkey', `${hk.accelerator} repetida, ignorada`)
+    return
+  }
+  lastFired.set(hk.accelerator, now)
+  if(hk.action==='continuous-toggle'){send('continuous:toggle');return}
+  if(hk.action==='continuous-marker'){void continuous.mark(now).catch(e=>log.write('continua',e.message));return}
+  // Logged here, before anything else, so we can tell "Windows never gave
+  // us the key" apart from "we got it but nothing was armed".
+  log.write('hotkey', `${hk.accelerator} recibida (accion=${hk.action || 'clip'}, sesion=${hk.sessionId ?? 'todas'}${viaRawInput ? ', Raw Input' : ''})`)
+
+  if (hk.action === 'shot' || hk.action === 'shot-copy') {
+    // Stills are handled here: no renderer round trip, and they work even
+    // with the window hidden. The renderer only gets told to play the cue.
+    send('shot:started', hk)
+    takeScreenshot(hk.action, hk.sessionId, hk.pinned ? hk.target : null)
+      .then((res) => send('shot:done', res))
+      .catch((err) => {
+        log.write('captura', `fallo: ${err && err.message}`)
+        send('shot:done', { ok: false })
+      })
+    return
+  }
+
+  // The press time travels with the key: the clip has to end at the moment
+  // it was pressed, not when the renderer got round to handling it.
+  send('hotkeys:pressed', { ...hk, pressedAt: now })
+}
 
 async function registerHotkeys(hotkeys) {
   const generation=++hotkeyGeneration
@@ -787,43 +820,14 @@ async function registerHotkeys(hotkeys) {
   if(generation!==hotkeyGeneration)return {failed:[]}
   globalShortcut.unregisterAll()
   currentHotkeys=[...clipHotkeys,...(settings.continuousToggleKey?[{accelerator:settings.continuousToggleKey,action:'continuous-toggle'}]:[]),...(settings.continuousMarkerKey?[{accelerator:settings.continuousMarkerKey,action:'continuous-marker'}]:[])]
-  if(hotkeyCapture)return {failed:[]}
+  if (hotkeyCapture || quitting) return { failed: [] }
 
   const failed = []
   for (const hk of currentHotkeys) {
     if (!hk.accelerator) continue
     if(globalShortcut.isRegistered(hk.accelerator)){failed.push(hk.accelerator);continue}
     try {
-      const bound = globalShortcut.register(hk.accelerator, () => {
-        const now = Date.now()
-        if (now - (lastFired.get(hk.accelerator) || 0) < HOTKEY_REPEAT_MS) {
-          log.write('hotkey', `${hk.accelerator} repetida, ignorada`)
-          return
-        }
-        lastFired.set(hk.accelerator, now)
-        if(hk.action==='continuous-toggle'){send('continuous:toggle');return}
-        if(hk.action==='continuous-marker'){void continuous.mark(now).catch(e=>log.write('continua',e.message));return}
-        // Logged here, before anything else, so we can tell "Windows never gave
-        // us the key" apart from "we got it but nothing was armed".
-        log.write('hotkey', `${hk.accelerator} recibida (accion=${hk.action || 'clip'}, sesion=${hk.sessionId ?? 'todas'})`)
-
-        if (hk.action === 'shot' || hk.action === 'shot-copy') {
-          // Stills are handled here: no renderer round trip, and they work even
-          // with the window hidden. The renderer only gets told to play the cue.
-          send('shot:started', hk)
-          takeScreenshot(hk.action, hk.sessionId, hk.pinned ? hk.target : null)
-            .then((res) => send('shot:done', res))
-            .catch((err) => {
-              log.write('captura', `fallo: ${err && err.message}`)
-              send('shot:done', { ok: false })
-            })
-          return
-        }
-
-        // The press time travels with the key: the clip has to end at the moment
-        // it was pressed, not when the renderer got round to handling it.
-        send('hotkeys:pressed', { ...hk, pressedAt: now })
-      })
+      const bound = globalShortcut.register(hk.accelerator, () => dispatchHotkey(hk))
       // register() can report success while the accelerator is not actually ours.
       const really = bound && globalShortcut.isRegistered(hk.accelerator)
       if (!really) failed.push(hk.accelerator)
@@ -833,7 +837,15 @@ async function registerHotkeys(hotkeys) {
       log.write('hotkey', `registrar ${hk.accelerator}: EXCEPCION ${err && err.message}`)
     }
   }
+  fullscreenBindings = currentHotkeys.filter(key =>
+    key.accelerator && !failed.includes(key.accelerator) && globalShortcut.isRegistered(key.accelerator)
+  )
+  syncFullscreenHotkeys()
   return { failed }
+}
+
+function syncFullscreenHotkeys() {
+  fullscreenHotkeys.configure(fullscreenBindings, (key, pressedAt) => dispatchHotkey(key, pressedAt, true))
 }
 
 /**
@@ -842,9 +854,12 @@ async function registerHotkeys(hotkeys) {
  */
 function watchHotkeys() {
   setInterval(() => {
-    if (!currentHotkeys.length||hotkeyCapture) return
+    if (!currentHotkeys.length || hotkeyCapture || quitting) return
     const lost = currentHotkeys.filter((h) => h.accelerator && !globalShortcut.isRegistered(h.accelerator))
-    if (!lost.length) return
+    if (!lost.length) {
+      syncFullscreenHotkeys()
+      return
+    }
     log.write('hotkey', `perdidas: ${lost.map((h) => h.accelerator).join(', ')} — reintentando`)
     void registerHotkeys(clipHotkeys)
   }, 20000)
@@ -1658,7 +1673,7 @@ function registerIpc() {
   }))
 
   ipcMain.handle('hotkeys:register', (_e, hotkeys) => registerHotkeys(hotkeys))
-  ipcMain.handle('hotkeys:capture',(_e,listening)=>{clearTimeout(hotkeyCaptureTimer);hotkeyCapture=!!listening;if(hotkeyCapture){globalShortcut.unregisterAll();hotkeyCaptureTimer=setTimeout(()=>{hotkeyCapture=false;void registerHotkeys(clipHotkeys)},20000)}else return registerHotkeys(clipHotkeys)})
+  ipcMain.handle('hotkeys:capture',(_e,listening)=>{clearTimeout(hotkeyCaptureTimer);hotkeyCapture=!!listening;if(hotkeyCapture){fullscreenHotkeys.stop();globalShortcut.unregisterAll();hotkeyCaptureTimer=setTimeout(()=>{hotkeyCapture=false;void registerHotkeys(clipHotkeys)},20000)}else return registerHotkeys(clipHotkeys)})
 
   ipcMain.handle('shots:take', async (_e, action, sessionId) => {
     const res = await takeScreenshot(action || 'shot', sessionId)
@@ -1843,6 +1858,7 @@ if (!gotLock) {
   let nativeStopped = false
   app.on('before-quit', (e) => {
     quitting = true
+    fullscreenHotkeys.stop()
     globalShortcut.unregisterAll()
 
     // ffmpeg has to be told to stop, or it keeps writing to the temp folder

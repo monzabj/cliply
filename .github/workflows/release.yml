@@ -97,6 +97,7 @@ jobs:
           cache: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:native
+      - run: cargo test --release --locked --manifest-path native/Cargo.toml --bin ClipperHotkeys
       - run: pnpm test
       - uses: actions/cache@v4
         with:

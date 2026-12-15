@@ -22,6 +22,7 @@ node_modules
 
 # Generated Windows input worker and local test artifacts
 /electron/input/InputWorker.exe
+/electron/input/ClipperHotkeys.exe
 /electron/audio/AudioWorker.exe
 /.test-artifacts/
 /native/target/
