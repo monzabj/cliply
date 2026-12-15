@@ -209,9 +209,7 @@ export function createWebAPI(): ClipperAPI {
     async getFilmstrip() {
       return null
     },
-    async clipMenu() {
-      return null
-    },
+    async playClipExternal() {},
     setTrayState() {},
 
     // The browser preview has none of the desktop-only machinery below.

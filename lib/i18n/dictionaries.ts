@@ -117,6 +117,11 @@ export const en = {
   'viewer.exportMp4': 'Export as MP4',
   'viewer.exporting': 'Converting…',
   'viewer.delete': 'Delete',
+  'viewer.deleteSure': 'Are you sure?',
+  'viewer.deleteFailed': 'The file could not be moved to the Recycle Bin.',
+  'gallery.revealClip': 'Open file location',
+  'gallery.playExternal': 'Play with the system player',
+  'gallery.copyClip': 'Copy clip',
   'viewer.trimTitle': 'Save trimmed clip',
   'viewer.trimBody':
     'Keep {from} → {to} ({d}). Overwrite this clip, or save the selection as a new clip and keep the original.',
@@ -479,6 +484,11 @@ export const es: Record<DictKey, string> = {
   'viewer.exportMp4': 'Exportar como MP4',
   'viewer.exporting': 'Convirtiendo…',
   'viewer.delete': 'Borrar',
+  'viewer.deleteSure': '¿Seguro?',
+  'viewer.deleteFailed': 'No se pudo mover el archivo a la papelera.',
+  'gallery.revealClip': 'Abrir ubicación del archivo',
+  'gallery.playExternal': 'Reproducir con el reproductor del sistema',
+  'gallery.copyClip': 'Copiar clip',
   'viewer.trimTitle': 'Guardar clip recortado',
   'viewer.trimBody':
     'Se queda con {from} → {to} ({d}). Podés pisar este clip o guardar la selección como uno nuevo y conservar el original.',

@@ -1,21 +1,13 @@
 'use client'
 
+import { InlineDelete } from './inline-delete'
+
 import * as React from 'react'
 import { toast } from 'sonner'
-import { Calendar, ClipboardCopy, Download, FolderOpen, Gamepad2, Monitor, Pencil, Trash2 } from 'lucide-react'
+import { Calendar, ClipboardCopy, Download, FolderOpen, Gamepad2, Monitor, Pencil } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
 import { useClipper } from '@/lib/clipper/provider'
 import { useT } from '@/lib/i18n'
 import { formatBytes, useRelativeDate, useTimeLabel } from './gallery-page'
@@ -29,7 +21,6 @@ export function ShotViewer({ shotId, onClose }: { shotId: string | null; onClose
   const timeLabelOf = useTimeLabel()
 
   const shot = shots.find((s) => s.id === shotId) ?? null
-  const [deleteOpen, setDeleteOpen] = React.useState(false)
   const [editing, setEditing] = React.useState(false)
   const [draft, setDraft] = React.useState('')
 
@@ -142,43 +133,14 @@ export function ShotViewer({ shotId, onClose }: { shotId: string | null; onClose
               <Download data-icon="inline-start" />
               {t('viewer.export')}
             </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="ml-auto text-destructive hover:text-destructive"
-              onClick={() => setDeleteOpen(true)}
-            >
-              <Trash2 data-icon="inline-start" />
-              {t('viewer.delete')}
-            </Button>
+            <InlineDelete key={shot.id} onDelete={async () => {
+              await deleteShot(shot.id)
+              onClose()
+              toast(t('toast.deleted'))
+            }} />
           </div>
         </DialogContent>
       </Dialog>
-
-      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('viewer.deleteShotTitle')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('viewer.deleteBodyDesktop')} {t('viewer.deleteUndo')}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('viewer.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              onClick={async () => {
-                await deleteShot(shot.id)
-                setDeleteOpen(false)
-                onClose()
-                toast(t('toast.shotDeleted'))
-              }}
-            >
-              {t('viewer.delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </>
   )
 }

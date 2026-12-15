@@ -1,5 +1,7 @@
 'use client'
 
+import { InlineDelete } from './inline-delete'
+
 import * as React from 'react'
 import { flushSync } from 'react-dom'
 import { releaseClipMedia, unloadMedia } from '@/lib/clipper/media-release'
@@ -18,7 +20,6 @@ import {
   Play,
   Scissors,
   Settings2,
-  Trash2,
   Volume1,
   Volume2,
   VolumeX,
@@ -140,7 +141,6 @@ export function ClipViewer() {
   const [speedOpen, setSpeedOpen] = React.useState(false)
   const [range, setRange] = React.useState<[number, number]>([0, 0])
   const [saveOpen, setSaveOpen] = React.useState(false)
-  const [deleteOpen, setDeleteOpen] = React.useState(false)
   const [busy, setBusy] = React.useState<TrimMode | 'inputs' | null>(null)
   const [editingOriginal, setEditingOriginal] = React.useState(false)
   const savedPlayback = !!clip?.savedEdit && !editingOriginal
@@ -385,7 +385,6 @@ export function ClipViewer() {
   async function handleDelete() {
     if (!clip) return
     await deleteClip(clip.id)
-    setDeleteOpen(false)
     setViewingClipId(null)
     toast(t('toast.deleted'))
   }
@@ -682,15 +681,7 @@ export function ClipViewer() {
                       {exporting ? t('viewer.exporting') : t('viewer.exportMp4')}
                     </Button>
                   )}
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="ml-auto text-destructive hover:text-destructive"
-                    onClick={() => setDeleteOpen(true)}
-                  >
-                    <Trash2 data-icon="inline-start" />
-                    {t('viewer.delete')}
-                  </Button>
+                  <InlineDelete key={clip.id} onDelete={handleDelete} />
                 </div>
               </div>
             </>
@@ -717,23 +708,6 @@ export function ClipViewer() {
             </Button>
             <AlertDialogAction onClick={() => handleTrim('overwrite')} disabled={!!busy}>
               {busy === 'overwrite' ? t('viewer.trimming') : t('viewer.overwrite')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('viewer.deleteTitle')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {isDesktop ? t('viewer.deleteBodyDesktop') : t('viewer.deleteBodyWeb')} {t('viewer.deleteUndo')}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('viewer.cancel')}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={handleDelete}>
-              {t('viewer.delete')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

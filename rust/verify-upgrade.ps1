@@ -40,6 +40,11 @@ gh release download v2.4.1 -p $native -D $env:RUNNER_TEMP
 if ($LASTEXITCODE -or (Get-FileHash "$env:RUNNER_TEMP/$native").Hash -ne '4cd2d996f0afdb04b327c6d3003d0170f68fa4c82c829b037e5718684fddd814') { throw 'Invalid native 2.4 installer' }
 Install-ClipperBuild "$env:RUNNER_TEMP/$native"
 if ($before -ne ((Get-FileHash -LiteralPath $paths).Hash -join ',')) { throw '2.4 changed library or settings' }
+$classic = 'Clipper-Setup-2.4.2.exe'
+gh release download v2.4.2 -p $classic -D $env:RUNNER_TEMP
+if ($LASTEXITCODE -or (Get-FileHash "$env:RUNNER_TEMP/$classic").Hash -ne '358b5b719083d07995e517f22b8da72e5c116fb4170c8f447db8972a30f65130') { throw 'Invalid classic 2.4.2 installer' }
+Install-ClipperBuild "$env:RUNNER_TEMP/$classic"
+if ($before -ne ((Get-FileHash -LiteralPath $paths).Hash -join ',')) { throw '2.4.2 changed library or settings' }
 Install-ClipperBuild "dist/Clipper-Setup-$version.exe"
 if ($before -ne ((Get-FileHash -LiteralPath $paths).Hash -join ',')) { throw 'Changed library or settings' }
 if (!(Test-Path "$homeDir/resources/app.asar")) { throw 'Missing original desktop UI' }

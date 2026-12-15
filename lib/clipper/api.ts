@@ -123,7 +123,7 @@ export interface ClipperAPI {
   /** Cached strip of evenly spaced frames used as the scrub timeline. */
   getFilmstrip(id: string, frames?: number): Promise<{ url: string; frames: number } | null>
   /** Native right-click menu for a clip. Resolves with the action the user picked. */
-  clipMenu(id: string): Promise<'reveal' | 'play' | 'copy' | 'delete' | null>
+  playClipExternal(id: string): Promise<void>
   setTrayState(recording: boolean, label?: string): void
 
   /**

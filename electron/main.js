@@ -76,14 +76,6 @@ const TRAY_TEXT = {
   es: { open: 'Abrir Clipper', quit: 'Salir' },
 }
 
-// The context menu is built in the main process, so it uses native labels.
-const MENU_TEXT = {
-  reveal: 'Abrir ubicación del archivo',
-  play: 'Reproducir con el reproductor del sistema',
-  copyClip: 'Copiar clip',
-  delete: 'Borrar clip',
-}
-
 function trayLang(settings) {
   const lang = settings?.language === 'auto' || !settings?.language ? app.getLocale() : settings.language
   return String(lang).toLowerCase().startsWith('es') ? 'es' : 'en'
@@ -1770,32 +1762,11 @@ function registerIpc() {
   ipcMain.handle('log:open', () => shell.showItemInFolder(log.logPath()))
   ipcMain.handle('tray:state', (_e, recording, label) => { clipBuffersArmed=!!recording; updateCaptureHelpers(); setTrayState(Boolean(recording)||continuous.active(), label) })
 
-  // Right-click actions on a clip card.
-  ipcMain.handle('clips:menu', async (_e, id) => {
+  ipcMain.handle('clips:play-external', async (_e, id) => {
     const clip = await store.getClip(id)
-    if (!clip) return null
-    const clipsDir = await store.getClipsDir()
-    const full = mediaPath(clip,clipsDir)
-    return new Promise((resolve) => {
-      const menu = Menu.buildFromTemplate([
-        { label: MENU_TEXT.reveal, click: () => { shell.showItemInFolder(full); resolve('reveal') } },
-        { label: MENU_TEXT.play, click: () => { shell.openPath(full); resolve('play') } },
-        { type: 'separator' },
-        { label: MENU_TEXT.copyClip, click: () => resolve('copy') },
-        { type: 'separator' },
-        { label: MENU_TEXT.delete, click: () => resolve(
-          dialog.showMessageBoxSync(win, {
-            type: 'warning',
-            buttons: ['Cancelar', 'Mover a la papelera'],
-            defaultId: 0,
-            cancelId: 0,
-            message: '¿Borrar este clip?',
-            detail: clip.fileName,
-          }) === 1 ? 'delete' : null
-        ) },
-      ])
-      menu.popup({ window: win, callback: () => resolve(null) })
-    })
+    if (!clip) return
+    const error = await shell.openPath(mediaPath(clip, await store.getClipsDir()))
+    if (error) throw new Error(error)
   })
 }
 

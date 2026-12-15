@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { ContextMenu } from '@base-ui/react/context-menu'
 import { registerMediaRelease, releaseClipMedia, unloadMedia } from '@/lib/clipper/media-release'
 import { Check, Copy, Film, LoaderCircle, FolderInput, FolderOpen, Image as ImageIcon, Monitor, Play, Search, Trash2, Volume2, VolumeX, X } from 'lucide-react'
 import type { ClipBatchAction } from '@/lib/clipper/api'
@@ -656,20 +657,29 @@ function ClipCard({ clip, onOpen, selecting, selected, onSelect }: { clip: ClipM
   React.useEffect(() => { releaseMedia() }, [clip.mediaRevision, clip.fileName, releaseMedia])
   React.useEffect(() => { if (selecting) releaseMedia() }, [selecting, releaseMedia])
 
-  const onContextMenu = React.useCallback(
-    async (e: React.MouseEvent) => {
-      e.preventDefault()
-      const action = await api?.clipMenu(clip.id)
-      if (action === 'delete') {
-        await deleteClip(clip.id)
-        toast(t('toast.deleted'))
-      }
-      if (action === 'copy' && await api?.copyClipFile(clip.id)) {
-        toast.success(t('viewer.copied'))
-      }
-    },
-    [api, clip.id, deleteClip, t],
-  )
+  const [confirmDelete, setConfirmDelete] = React.useState(false)
+  const cancelDelete = React.useRef<HTMLDivElement>(null)
+  React.useEffect(() => {
+    if (confirmDelete) cancelDelete.current?.focus()
+  }, [confirmDelete])
+
+  async function copyFromMenu() {
+    try {
+      if (await api?.copyClipFile(clip.id)) toast.success(t('viewer.copied'))
+      else toast.error(t('viewer.copyFailed'))
+    } catch {
+      toast.error(t('viewer.copyFailed'))
+    }
+  }
+
+  async function deleteFromMenu() {
+    try {
+      await deleteClip(clip.id)
+      toast(t('toast.deleted'))
+    } catch {
+      toast.error(t('viewer.deleteFailed'))
+    }
+  }
 
   // First hover: the URL just arrived and the <video> mounted with it.
   React.useEffect(() => {
@@ -692,13 +702,13 @@ function ClipCard({ clip, onOpen, selecting, selected, onSelect }: { clip: ClipM
     if (next && next !== clip.title) await renameClip(clip.id, next)
   }
 
-  return (
+  const card = (
     <div
       data-clip-id={onSelect ? clip.id : undefined}
       className={cn('group relative flex flex-col gap-2 rounded-xl', selected && 'ring-2 ring-signal ring-offset-4 ring-offset-background')}
       onMouseEnter={selecting ? undefined : onEnter}
       onMouseLeave={onLeave}
-      onContextMenu={selecting ? e => e.preventDefault() : onContextMenu}
+      onContextMenu={selecting ? e => e.preventDefault() : undefined}
     >
       <button
         type="button"
@@ -811,6 +821,58 @@ ${t('gallery.renameHint')}`}
         </div>
       </div>
     </div>
+  )
+
+  if (selecting || !api?.isDesktop) return card
+  const itemClass = 'flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none data-highlighted:bg-accent data-highlighted:text-accent-foreground'
+  return (
+    <ContextMenu.Root onOpenChange={(open) => {
+      setConfirmDelete(false)
+      if (open) releaseMedia()
+    }}>
+      <ContextMenu.Trigger render={card} />
+      <ContextMenu.Portal>
+        <ContextMenu.Positioner className="z-50">
+          <ContextMenu.Popup className="min-w-60 rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg outline-none">
+            {confirmDelete ? (
+              <ContextMenu.Group>
+                <ContextMenu.GroupLabel className="px-2 py-1.5 text-sm font-semibold">
+                  {t('viewer.deleteSure')}
+                </ContextMenu.GroupLabel>
+                <ContextMenu.Item ref={cancelDelete} className={itemClass} closeOnClick={false} onClick={() => setConfirmDelete(false)}>
+                  {t('viewer.cancel')}
+                </ContextMenu.Item>
+                <ContextMenu.Item className={cn(itemClass, 'bg-destructive text-white data-highlighted:bg-destructive/85 data-highlighted:text-white')} onClick={() => void deleteFromMenu()}>
+                  <Trash2 className="size-4" aria-hidden />
+                  {t('viewer.delete')}
+                </ContextMenu.Item>
+              </ContextMenu.Group>
+            ) : (
+              <>
+                <ContextMenu.Item className={itemClass} onClick={() => void api.showClipInFolder(clip.id)}>
+                  <FolderOpen className="size-4" aria-hidden />
+                  {t('gallery.revealClip')}
+                </ContextMenu.Item>
+                <ContextMenu.Item className={itemClass} onClick={() => void api.playClipExternal(clip.id).catch(error => toast.error(String(error)))}>
+                  <Play className="size-4" aria-hidden />
+                  {t('gallery.playExternal')}
+                </ContextMenu.Item>
+                <ContextMenu.Item className={itemClass} onClick={() => void copyFromMenu()}>
+                  <Copy className="size-4" aria-hidden />
+                  {t('gallery.copyClip')}
+                </ContextMenu.Item>
+                <ContextMenu.Separator className="my-1 h-px bg-border" />
+                <ContextMenu.Item className={cn(itemClass, 'text-destructive data-highlighted:text-destructive')} closeOnClick={false} onClick={() => setConfirmDelete(true)}>
+                  <Trash2 className="size-4" aria-hidden />
+                  {t('viewer.delete')}
+                </ContextMenu.Item>
+              </>
+            )}
+          </ContextMenu.Popup>
+        </ContextMenu.Positioner>
+      </ContextMenu.Portal>
+    </ContextMenu.Root>
+
   )
 }
 

@@ -92,7 +92,7 @@ export function createDesktopAPI(bridge: DesktopBridge): ClipperAPI {
     openLog: () => bridge.invoke('log:open'),
     getFilmstrip: (id, frames) =>
       bridge.invoke<{ url: string; frames: number } | null>('clips:filmstrip', id, frames),
-    clipMenu: (id) => bridge.invoke<'reveal' | 'play' | 'copy' | 'delete' | null>('clips:menu', id),
+    playClipExternal: (id) => bridge.invoke('clips:play-external', id),
     setTrayState: (recording, label) => void bridge.invoke('tray:state', recording, label),
     getPreviewUrl: (clip) => bridge.invoke<string | null>('clips:preview', clip.id),
 

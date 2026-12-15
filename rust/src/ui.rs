@@ -1637,11 +1637,46 @@ enum CardAction {
     Reveal,
     Trash,
 }
+fn show_delete(ui: &mut Ui, confirming: &mut bool) -> bool {
+    let red = C::from_rgb(252, 102, 102);
+    if !*confirming {
+        if ui
+            .button(RichText::new(tr("\u{e74d}  Borrar", " \u{e74d}  Delete")).color(red))
+            .clicked()
+        {
+            *confirming = true;
+        }
+        return false;
+    }
+    ui.strong(tr("¿Seguro?", "Are you sure?"));
+    if ui.button(tr("Cancelar", "Cancel")).clicked() {
+        *confirming = false;
+        return false;
+    }
+    ui.add(
+        Button::new(RichText::new(tr("Borrar", "Delete")).color(C::WHITE))
+            .fill(C::from_rgb(172, 41, 54)),
+    )
+    .clicked()
+}
 fn card_menu(resp: &egui::Response, shot: bool) -> Option<CardAction> {
+    let id = resp.id.with("confirm-delete");
+    let mut confirming = resp.context_menu_opened()
+        && !resp.secondary_clicked()
+        && resp
+            .ctx
+            .data(|data| data.get_temp::<bool>(id).unwrap_or(false));
     let mut action = None;
     resp.context_menu(|ui| {
         ui.set_min_width(196.);
         ui.spacing_mut().interact_size.y = 29.;
+        if confirming {
+            if show_delete(ui, &mut confirming) {
+                action = Some(CardAction::Trash);
+                ui.close_menu();
+            }
+            return;
+        }
         let copy = if shot {
             tr("\u{e8c8}   Copiar archivo", "\u{e8c8}   Copy file")
         } else {
@@ -1660,19 +1695,12 @@ fn card_menu(resp: &egui::Response, shot: bool) -> Option<CardAction> {
             action = Some(CardAction::Reveal);
         }
         ui.separator();
-        if ui
-            .button(
-                RichText::new(tr("\u{e74d}   Borrar…", "\u{e74d}   Delete…"))
-                    .color(C::from_rgb(255, 102, 102)),
-            )
-            .clicked()
-        {
-            action = Some(CardAction::Trash);
-        }
+        show_delete(ui, &mut confirming);
         if action.is_some() {
             ui.close_menu();
         }
     });
+    resp.ctx.data_mut(|data| data.insert_temp(id, confirming));
     action
 }
 fn copy_clip(path: &Path) -> Result<()> {
@@ -1694,21 +1722,12 @@ impl App {
                 reveal(&path, true)
             }
             CardAction::Trash => {
-                let name = txt(&row, "fileName");
-                if confirm(&format!(
-                    "{}\n\n{name}",
-                    tr(
-                        "¿Mover este archivo y sus pistas a la papelera?",
-                        "Move this file and its tracks to the Recycle Bin?"
-                    )
-                )) {
-                    self.selected.remove(txt(&row, "id"));
-                    let base = self.base.clone();
-                    job(self.tx.clone(), move || {
-                        transfer(&base, &row, None, true)?;
-                        Ok(tr("Movido a la papelera", "Moved to Recycle Bin").into())
-                    });
-                }
+                self.selected.remove(txt(&row, "id"));
+                let base = self.base.clone();
+                job(self.tx.clone(), move || {
+                    transfer(&base, &row, None, true)?;
+                    Ok(tr("Movido a la papelera", "Moved to Recycle Bin").into())
+                });
             }
         }
         Ok(())
@@ -2316,20 +2335,11 @@ fn viewer(
                             }
                         }
                         let remaining = ui.available_size_before_wrap().x;
-                        if remaining > 128. {
-                            ui.add_space(remaining - 110.);
+                        let reserve = if p.confirm_delete { 230. } else { 110. };
+                        if remaining > reserve + 18. {
+                            ui.add_space(remaining - reserve);
                         }
-                        if ui
-                            .button(
-                                RichText::new(tr("\u{e74d}  Borrar", "\u{e74d}  Delete"))
-                                    .color(C::from_rgb(250, 90, 90)),
-                            )
-                            .clicked()
-                            && confirm(tr(
-                                "¿Mover el archivo y sus pistas a la papelera?",
-                                "Recycle the file and its tracks?",
-                            ))
-                        {
+                        if show_delete(ui, &mut p.confirm_delete) {
                             close = true;
                             let r = p.row.clone();
                             let base = base.to_owned();
@@ -2534,9 +2544,18 @@ fn card_right_click_dispatches_only_the_chosen_command() {
         let target = frame(p, None).1.expect("menu item");
         frame(target, None);
         assert_eq!(frame(target, Some((PointerButton::Primary, true))).0, None);
-        assert_eq!(
-            frame(target, Some((PointerButton::Primary, false))).0,
-            Some(expected)
-        );
+        let first_click = frame(target, Some((PointerButton::Primary, false))).0;
+        if expected == CardAction::Trash {
+            assert_eq!(first_click, None);
+            let confirm = frame(target, None).1.expect("confirm button");
+            frame(confirm, None);
+            assert_eq!(frame(confirm, Some((PointerButton::Primary, true))).0, None);
+            assert_eq!(
+                frame(confirm, Some((PointerButton::Primary, false))).0,
+                Some(expected)
+            );
+        } else {
+            assert_eq!(first_click, Some(expected));
+        }
     }
 }

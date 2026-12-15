@@ -114,6 +114,7 @@ fn listen(
 }
 pub struct Player {
     pub apps_open: bool,
+    pub confirm_delete: bool,
     strip: Option<Receiver<egui::ColorImage>>,
     film: Option<egui::TextureHandle>,
     audio_pending: bool,
@@ -183,6 +184,7 @@ impl Player {
             renamed: false,
             strip: None,
             apps_open: false,
+            confirm_delete: false,
             film: None,
             audio_pending: false,
             last_draw: Instant::now(),

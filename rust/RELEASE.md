@@ -1,3 +1,7 @@
+## Clipper 2.4.3 para Windows
+
+Al tocar **Borrar**, la tarjeta o el visor muestran **¿Seguro?** y un botón rojo en el mismo lugar. El archivo se envía a la papelera al confirmar. Podés cancelar o cerrar el menú para salir de la confirmación.
+
 ## Clipper 2.4.2 para Windows
 
 El instalador vuelve a incluir la interfaz original de Clipper 2.2. La ventana y el ejecutable recuperan la tijera gris sobre fondo amarillo. En la bandeja se usa la tijera transparente original, gris en reposo y amarilla mientras hay captura.
