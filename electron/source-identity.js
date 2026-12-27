@@ -38,10 +38,15 @@ function samePhysicalSource(a, b) {
   if (a.devicePath && b.devicePath) return a.devicePath.toLowerCase() === b.devicePath.toLowerCase()
   return sizeMatches(a, b) && Boolean(a.displayId && b.displayId && String(a.displayId) === String(b.displayId))
 }
+// A Wayland source has no physical screen behind it, so a key follows the
+// source itself. Pinning it would bring a removed source back.
+const isPortal = source => String(source?.id || '').startsWith('wayland:')
 function pinHotkeys(settings) {
   return settings.hotkeys.map(h => {
+    if (isPortal(h.target)) h = { ...h, pinned: undefined, target: null }
     if (h.pinned === false) return h
     const source = settings.sessions.find(s => s.id === h.sessionId)?.source
+    if (isPortal(source)) return h
     if (h.target?.type === 'screen') return { ...h, pinned: true }
     return source?.type === 'screen' ? { ...h, pinned: true, target: sourceRef(source) } : h
   })

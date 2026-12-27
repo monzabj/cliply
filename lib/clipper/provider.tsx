@@ -69,6 +69,8 @@ interface ClipperContextValue {
   sessions: SessionView[]
   /** Creates a session, optionally pre-bound to a source. Returns its id. */
   addSession: (source?: SourceRef | null, name?: string) => string | null
+  /** Wayland: opens the desktop's dialog and keeps the choice as a new source. */
+  addPortalSource: () => Promise<void>
   removeSession: (id: string) => void
   updateSession: (id: string, patch: Partial<SessionConfig>) => void
   armSession: (id: string) => Promise<void>
@@ -168,7 +170,8 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
   // Translations are needed inside callbacks (toasts), where hooks can't run.
   const tRef = React.useRef<TFunction>(createT('en'))
   React.useEffect(() => {
-    tRef.current = createT(resolveLanguage(settings.language))
+    const bridge = window.clipper
+    tRef.current = createT(resolveLanguage(settings.language), bridge?.wayland ? 'wayland' : bridge?.platform === 'linux' ? 'linux' : null)
   }, [settings.language])
   const t = React.useCallback<TFunction>((key, vars) => tRef.current(key, vars), [])
 
@@ -289,6 +292,23 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
     })
   }, [api, settings.hotkeys, settings.continuousToggleKey, settings.continuousMarkerKey, t])
 
+  // A key edited in the desktop's settings is already saved; only reflect it.
+  React.useEffect(() => {
+    if (!api) return
+    return api.onHotkeysChanged(({ hotkeys, ...keys }) => {
+      const current = settingsRef.current
+      const next = {
+        ...current, ...keys,
+        hotkeys: current.hotkeys.map(h => {
+          const edit = hotkeys.find(x => x.id === h.id)
+          return edit ? { ...h, accelerator: edit.accelerator } : h
+        }),
+      }
+      settingsRef.current = next
+      setSettings(next)
+    })
+  }, [api])
+
   /** Longest hotkey aimed at this session decides how much its buffer holds. */
   const maxSecondsFor = React.useCallback((sessionId: string) => {
     const relevant = settingsRef.current.hotkeys.filter((h) => h.action === 'clip' && (h.sessionId === null || h.sessionId === sessionId))
@@ -347,6 +367,8 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
    * last. Every arm therefore runs through this queue.
    */
   const armQueue = React.useRef<Promise<unknown>>(Promise.resolve())
+  const addSessionRef = React.useRef<(source?: SourceRef | null, name?: string) => string | null>(() => null)
+  const removeSessionRef = React.useRef<(id: string) => void>(() => {})
   const serialize = React.useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
     const run = () => fn()
     const next = armQueue.current.then(run, run)
@@ -461,6 +483,11 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
             // end up clipping the wrong monitor without noticing.
             resolved = await api.resolveSource(config.source)
             if (cancelled()) return
+            if (resolved && api.wayland) {
+              resolved = { ...resolved, name: config.name }
+              // The desktop's dialog does not say which source is asking.
+              toast.info(t('capture.choosing', { name: config.name }), { id: `choose-${id}`, duration: 60000 })
+            }
             if (resolved) {
               // Identifiers drift between runs; write back what actually matched
               // so the stored reference stays fresh and the UI agrees with us.
@@ -530,6 +557,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
           // The mic is recorded as its own layer, so the capture stream stays pure
           // game audio and the two can be balanced afterwards.
           const stream = display
+          toast.dismiss(`choose-${id}`)
           if (s.captureMic) await ensureMic()
 
           if (cancelled()) { display.getTracks().forEach(track => track.stop()); releaseAudioIfIdle(); return }
@@ -575,6 +603,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
           })
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err)
+          toast.dismiss(`choose-${id}`)
           if (cancelled()) return
           nativeOk.current = null
           // Every attempt opens the desktop's dialog, so a cancelled one is final.
@@ -588,6 +617,28 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
     },
     [api, disarmSession, ensureMic, ensureSystemAudio, maxSecondsFor, patchView, releaseAudioIfIdle, serialize, t, updateSessionRef],
   )
+
+  /** Asks the desktop for something to record; nothing is kept if it is cancelled. */
+  const addPortalSource = React.useCallback(async () => {
+    const s = settingsRef.current
+    const taken = new Set(s.sessions.filter(x => x.source).map(x => x.name))
+    let n = 1
+    while (taken.has(t('capture.sourceName', { n }))) n++
+    const name = t('capture.sourceName', { n })
+    const uid = `wayland:${crypto.randomUUID()}`
+    const source: SourceRef = { id: uid, name, type: 'screen', devicePath: uid }
+    const empty = s.sessions.find(x => !x.source)
+    let id: string | null
+    if (empty) {
+      id = empty.id
+      await updateSettings({ sessions: s.sessions.map(x => x.id === id ? { ...x, name, source, autoArm: true } : x) })
+    } else id = addSessionRef.current(source, name)
+    if (!id) return
+    await armSession(id)
+    if (runtimes.current.has(id)) return
+    if (empty) await updateSettings({ sessions: settingsRef.current.sessions.map(x => x.id === id ? { ...x, source: null } : x) })
+    else removeSessionRef.current(id)
+  }, [armSession, t, updateSettings])
 
   const armAll = React.useCallback(async () => {
     for (const s of settingsRef.current.sessions) await armSession(s.id, true)
@@ -929,7 +980,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
       }
       // A brand new session needs a key of its own, otherwise it can never be clipped.
       const usedKeys = new Set(s.hotkeys.map((h) => h.accelerator))
-      const spare = ['F9', 'F7', 'F6', 'F4'].find((k) => !usedKeys.has(k))
+      const spare = ['F9', 'F7', 'F6', 'F4', 'F2', 'F3', 'F10'].find((k) => !usedKeys.has(k))
       const hotkeys = spare
         ? [
             ...s.hotkeys,
@@ -972,6 +1023,9 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
     },
     [disarmSession, updateSettings],
   )
+
+  addSessionRef.current = addSession
+  removeSessionRef.current = removeSession
 
   const updateSession = React.useCallback(
     (id: string, patch: Partial<SessionConfig>) => {
@@ -1036,7 +1090,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
   })).sort((a, b) => a.seconds / a.max - b.seconds / b.max)[0]
 
   // Keep the tray icon honest about whether anything is being recorded.
-  const trayLabel = armedSessions.map((v) => v.sourceLabel ?? v.name).join(' \u00b7 ')
+  const trayLabel = armedSessions.map((v) => (api?.wayland ? v.name : v.sourceLabel ?? v.name)).join(' \u00b7 ')
   React.useEffect(() => {
     api?.setTrayState(armedSessions.length > 0, trayLabel)
   }, [api, armedSessions.length, trayLabel])
@@ -1075,6 +1129,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
     refreshSources,
     sessions: sessionViews,
     addSession,
+    addPortalSource,
     removeSession,
     updateSession,
     armSession,

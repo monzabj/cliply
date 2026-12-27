@@ -6,6 +6,7 @@ import {
   ArrowDownToLine,
   Check,
   FolderOpen,
+  Keyboard,
   LoaderCircle,
   Monitor as MonitorIcon,
   Plus,
@@ -337,12 +338,28 @@ export function SettingsPage() {
             <div>
               <h2 className="text-sm font-semibold tracking-tight">{t('settings.hotkeys')}</h2>
               <p className="mt-0.5 text-xs text-muted-foreground">{t('settings.hotkeysDesc')}</p>
-              <p className="mt-1 text-xs text-muted-foreground">{t('settings.pinHelp')}</p>
+              {(!api?.wayland || api.systemShortcuts) && (
+                <p className="mt-1 text-xs text-muted-foreground">{t(api?.systemShortcuts ? 'settings.systemShortcutsDesc' : 'settings.pinHelp')}</p>
+              )}
             </div>
-            <Button variant="outline" size="sm" onClick={addHotkey}>
-              <Plus data-icon="inline-start" />
-              {t('settings.addHotkey')}
-            </Button>
+            <div className="flex shrink-0 flex-col items-stretch gap-2">
+              <Button variant="outline" size="sm" onClick={addHotkey}>
+                <Plus data-icon="inline-start" />
+                {t('settings.addHotkey')}
+              </Button>
+              {api?.systemShortcuts && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={async () => {
+                    if (!(await api.openSystemShortcuts())) toast.error(t('settings.systemShortcutsMissing'))
+                  }}
+                >
+                  <Keyboard data-icon="inline-start" />
+                  {t('settings.systemShortcuts')}
+                </Button>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-col divide-y divide-border overflow-hidden rounded-xl border bg-surface">
@@ -777,7 +794,7 @@ function HotkeyRow({
         <span className="col-span-2 col-start-1 row-start-2" />
       )}
 
-      <button
+      {!api?.wayland && <button
         type="button"
         onClick={() => onChange({ pinned: !hotkey.pinned })}
         disabled={!hotkey.pinned && sessions.find(s => s.id === hotkey.sessionId)?.source?.type !== 'screen'}
@@ -789,7 +806,7 @@ function HotkeyRow({
         {hotkey.pinned ? <Pin className="size-3.5" /> : <PinOff className="size-3.5" />}
         {t(hotkey.pinned ? 'settings.pinned' : 'settings.pin')}
         {hotkey.pinned && hotkey.target?.width && ` · ${hotkey.target.width}×${hotkey.target.height}`}
-      </button>
+      </button>}
       <div className="col-start-4 row-start-1 flex shrink-0 items-center gap-0.5">
         {isClip ? (
           <button

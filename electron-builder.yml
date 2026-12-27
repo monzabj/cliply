@@ -18,6 +18,7 @@ asarUnpack:
   - electron/input/InputWorker.exe
   - electron/input/ClipperHotkeys.exe
   - electron/input/ClipperInput
+  - electron/input/ClipperShortcuts
   - electron/audio/AudioWorker.exe
 win:
   icon: build/icon.ico

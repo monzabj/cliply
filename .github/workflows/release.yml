@@ -18,12 +18,17 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      windows: ${{ steps.version.outputs.windows }}
+      linux: ${{ steps.version.outputs.linux }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - id: version
-        run: echo "version=$(jq -er .version package.json)" >> "$GITHUB_OUTPUT"
+        run: |
+          # clipperPlatforms limits a version to some systems; without it, all.
+          jq -r '(.clipperPlatforms // ["windows", "linux"]) as $on |
+            "version=\(.version)", "windows=\($on | index("windows") != null)", "linux=\($on | index("linux") != null)"' package.json >> "$GITHUB_OUTPUT"
 
   rust-beta:
     needs: channel
@@ -80,7 +85,7 @@ jobs:
 
   release:
     needs: channel
-    if: "!contains(needs.channel.outputs.version, '-beta.')"
+    if: "!contains(needs.channel.outputs.version, '-beta.') && needs.channel.outputs.windows == 'true'"
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
@@ -165,7 +170,7 @@ jobs:
 
   linux-build:
     needs: channel
-    if: "!contains(needs.channel.outputs.version, '-beta.')"
+    if: "!contains(needs.channel.outputs.version, '-beta.') && needs.channel.outputs.linux == 'true'"
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -201,11 +206,11 @@ jobs:
           digest=$(openssl dgst -sha512 -binary "dist/$file" | base64 -w0)
           grep -qF "path: $file" dist/latest-linux.yml
           grep -qF "sha512: $digest" dist/latest-linux.yml
-          newest=$(objdump -T electron/clipper_core.node electron/input/ClipperInput | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+          newest=$(objdump -T electron/clipper_core.node electron/input/ClipperInput electron/input/ClipperShortcuts | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
           if [ "$(printf '%s\nGLIBC_2.28\n' "$newest" | sort -V | tail -1)" != GLIBC_2.28 ]; then
             echo "Native helpers need $newest"; exit 1
           fi
-      - run: cp packaging/Clipper-Installer-Linux.sh dist/
+      - run: cp packaging/Clipper-Installer-Linux.sh packaging/LINUX-RELEASE.md dist/
       - uses: actions/upload-artifact@v4
         with:
           name: linux
@@ -215,10 +220,14 @@ jobs:
             dist/*.AppImage
             dist/latest-linux.yml
             dist/Clipper-Installer-Linux.sh
+            dist/LINUX-RELEASE.md
 
   # Adds the package to the release created by the Windows job, once both built.
+  # A Linux-only version creates its own release, never marked as the latest:
+  # the Windows installer and updater read that mark.
   linux-publish:
     needs: [channel, release, linux-build]
+    if: "!cancelled() && needs.linux-build.result == 'success' && (needs.release.result == 'success' || needs.channel.outputs.windows == 'false')"
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -231,8 +240,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.channel.outputs.version }}
+          WINDOWS: ${{ needs.channel.outputs.windows }}
         run: |
           file="Clipper-$VERSION-linux-x86_64.AppImage"
+          if [ "$WINDOWS" = false ] && ! gh release view "v$VERSION" >/dev/null 2>&1; then
+            gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Clipper $VERSION para Linux" --latest=false --notes-file dist/LINUX-RELEASE.md
+          fi
           names=$(gh release view "v$VERSION" --json assets --jq '.assets[].name')
           if grep -qxF latest-linux.yml <<< "$names"; then
             echo "v$VERSION already includes the Linux package."

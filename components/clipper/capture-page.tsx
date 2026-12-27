@@ -11,10 +11,16 @@ import { formatDuration } from '@/lib/clipper/hotkeys'
 import { MAX_SESSIONS, type CaptureSource, type SessionConfig, type SourceRef } from '@/lib/clipper/types'
 import { matchSourceIdentity, sourceRef } from '@/electron/source-identity'
 import { useT } from '@/lib/i18n'
+import { PortalSources } from './portal-sources'
 
 const toRef = (source: CaptureSource): SourceRef => sourceRef(source)!
 
 export function CapturePage() {
+  const { api } = useClipper()
+  return api?.wayland ? <PortalSources /> : <ListedSources />
+}
+
+function ListedSources() {
   const {
     isDesktop,
     sources,

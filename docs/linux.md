@@ -25,15 +25,22 @@ distribuciones con musl.
 
 | | X11 | Wayland |
 | --- | --- | --- |
-| Captura | ffmpeg (`x11grab`), varios monitores | Portal del escritorio, con su diálogo para elegir pantalla |
+| Captura | ffmpeg (`x11grab`), varios monitores | Hasta cuatro fuentes, elegidas en el diálogo del escritorio |
 | Codificador | NVENC o VAAPI si el `ffmpeg` del sistema los admite; si no, CPU | El de Chromium |
-| Atajos globales | Directos | Portal GlobalShortcuts, si el escritorio lo ofrece |
+| Atajos globales | KDE: Preferencias del sistema. Otros: directos | KDE: Preferencias del sistema. Otros: portal GlobalShortcuts, si existe |
 | Teclado y mouse en la pista de inputs | Sí | Solo en juegos que corren con XWayland |
 | Controles | Sí | Sí |
 
-En Wayland el escritorio puede pedir la pantalla cada vez que empieza la
-captura. Si lo cancelás, Clipper no vuelve a preguntar hasta que toques Empezar
-o uses un atajo.
+En Wayland, **Captura → Agregar fuente** abre el diálogo del escritorio, donde
+elegís una pantalla, una ventana o una región. **Cambiar** vuelve a abrirlo. El
+escritorio puede preguntar otra vez cada vez que abrís Clipper. Si lo cancelás,
+no se repite hasta que toques Armar, Empezar o uses un atajo.
+
+## Atajos en KDE Plasma
+
+Las teclas se registran en KGlobalAccel y aparecen en **Preferencias del sistema
+→ Atajos → Clipper**. Un cambio hecho ahí o en Clipper vale para los dos lados.
+Si otra aplicación ya usa una tecla, KDE no la entrega y Clipper lo avisa.
 
 Si tu escritorio no permite registrar atajos, creá uno en su configuración con
 uno de estos comandos. Clipper tiene que estar abierto:
@@ -63,7 +70,8 @@ pnpm test
 
 Las versiones publicadas usan `CLIPPER_GLIBC=2.28` con `cargo-zigbuild` para
 funcionar en distribuciones anteriores a la que compila. `pnpm
-test:linux:integration` maneja la app real en la sesión gráfica actual.
+test:linux:integration` maneja la app real en la sesión gráfica actual y `pnpm
+test:kde:integration` comprueba las fuentes y los atajos de KDE.
 
 El ffmpeg incluido es estático y se cierra al leer MPEG-TS en distribuciones
 recientes si intenta cargar los conversores de texto del sistema. `mediaEnv()`

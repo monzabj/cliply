@@ -49,6 +49,7 @@ function updateCaptureHelpers(){const armed=clipBuffersArmed||continuous.active(
 if (process.env.CLIPPER_TEST_DATA) app.setPath('userData', process.env.CLIPPER_TEST_DATA)
 const { getForegroundWindow } = require('./foreground')
 const linux = require('./linux')
+const kde = require('./kde-shortcuts')
 
 const DEV_URL = process.env.ELECTRON_RENDERER_URL
 const isDev = Boolean(DEV_URL)
@@ -453,7 +454,7 @@ function matchSource(sources, ref) {
 }
 async function spanish() { return trayLang(await store.getSettings()) === 'es' }
 async function resolveCaptureSource(ref) {
-  if (linux.isWayland) return linux.resolveWayland(ref, await spanish())
+  if (linux.isWayland) return linux.resolveWayland(ref)
   monitorIdentities = await displayIdentity.read()
   const sources = await desktopCapturer.getSources({ thumbnailSize: { width: 0, height: 0 }, types: ref?.type === 'window' ? ['window'] : ['screen'] })
   const match = matchSource(sources, ref)
@@ -781,7 +782,8 @@ async function drainPreviews() {
 function setupDisplayMediaHandler() {
   session.defaultSession.setDisplayMediaRequestHandler(
     async (_request, callback) => {
-      const types = selectedSource?.type === 'window' ? ['window'] : ['screen']
+      // The desktop's dialog offers screens and windows together.
+      const types = linux.isWayland ? ['screen', 'window'] : selectedSource?.type === 'window' ? ['window'] : ['screen']
       // On Wayland this opens the desktop's sharing dialog; cancelling rejects.
       const sources = await desktopCapturer.getSources({ types, thumbnailSize: { width: 0, height: 0 } }).catch(() => [])
 
@@ -857,6 +859,11 @@ async function registerHotkeys(hotkeys) {
   currentHotkeys=[...clipHotkeys,...(settings.continuousToggleKey?[{accelerator:settings.continuousToggleKey,action:'continuous-toggle'}]:[]),...(settings.continuousMarkerKey?[{accelerator:settings.continuousMarkerKey,action:'continuous-marker'}]:[])]
   if (hotkeyCapture || quitting) return { failed: [] }
 
+  if (kde.available()) {
+    try { return await registerSystemHotkeys(settings) }
+    catch (error) { log.write('hotkey', `KDE no aceptó los atajos: ${error.message}`) }
+    if (generation !== hotkeyGeneration || hotkeyCapture || quitting) return { failed: [] }
+  }
   if (linux.isWayland) {
     shortcutsAvailable ??= await linux.shortcutsPortal()
     if (generation !== hotkeyGeneration || hotkeyCapture || quitting) return { failed: [] }
@@ -890,6 +897,66 @@ async function registerHotkeys(hotkeys) {
   return { failed }
 }
 
+// --- shortcuts owned by KDE ---------------------------------------------------
+
+let systemHotkeys = null
+const CONTINUOUS_KEYS = { 'continuous-toggle': 'continuousToggleKey', 'continuous-marker': 'continuousMarkerKey' }
+const systemHotkeyId = key => CONTINUOUS_KEYS[key.action] ? key.action : key.id
+
+/** What System Settings shows next to each key. */
+function hotkeyLabel(key, sessions, es) {
+  const names = {
+    shot: ['Captura de pantalla', 'Screenshot'],
+    'shot-copy': ['Copiar captura de pantalla', 'Copy screenshot'],
+    'continuous-toggle': ['Iniciar o detener la grabación continua', 'Start or stop continuous recording'],
+    'continuous-marker': ['Marcar destacado', 'Mark highlight'],
+  }
+  if (names[key.action]) return names[key.action][es ? 0 : 1]
+  const source = sessions.find(s => s.id === key.sessionId)?.name || (es ? 'todas las fuentes' : 'all sources')
+  return `${es ? 'Guardar clip' : 'Save clip'}: ${source}, ${key.durationSec} s`
+}
+
+async function registerSystemHotkeys(settings) {
+  systemHotkeys ??= new kde.KdeShortcuts({
+    file: path.join(app.getPath('userData'), 'kde-shortcuts.json'),
+    onPress: (id, at) => {
+      const key = currentHotkeys.find(item => systemHotkeyId(item) === id)
+      if (key) dispatchHotkey(key, at)
+    },
+    onChange: changed => { void adoptSystemHotkeys(changed) },
+  })
+  const es = trayLang(settings) === 'es'
+  // Empty continuous keys are listed too, so they can be assigned from KDE.
+  const all = [...clipHotkeys, ...Object.entries(CONTINUOUS_KEYS).map(([action, name]) => ({ action, accelerator: settings[name] || '' }))]
+  const { failed, changed } = await systemHotkeys.configure(all.map(key => ({
+    id: systemHotkeyId(key), accelerator: key.accelerator || '',
+    fallback: key.id === 'default-30' ? 'F8' : key.id === 'default-shot' ? 'F7' : '',
+    label: hotkeyLabel(key, settings.sessions, es),
+  })))
+  fullscreenBindings = []
+  log.write('hotkey', `atajos de KDE: ${all.filter(k => k.accelerator).map(k => k.accelerator).join(', ')}${failed.length ? ` | rechazados: ${failed.join(', ')}` : ''}`)
+  if (changed.length) await adoptSystemHotkeys(changed)
+  return { failed: all.filter(key => key.accelerator && failed.includes(systemHotkeyId(key))).map(key => key.accelerator) }
+}
+
+/** A key edited in System Settings becomes the key Clipper shows and saves. */
+async function adoptSystemHotkeys(changed) {
+  const apply = key => {
+    const edit = changed.find(item => item.id === systemHotkeyId(key))
+    return edit ? { ...key, accelerator: edit.accelerator } : key
+  }
+  clipHotkeys = clipHotkeys.map(apply)
+  currentHotkeys = currentHotkeys.map(apply)
+  log.write('hotkey', `cambiados en KDE: ${changed.map(c => `${c.id}=${c.accelerator || 'sin tecla'}`).join(', ')}`)
+  const continuousKeys = Object.fromEntries(changed.filter(c => CONTINUOUS_KEYS[c.id]).map(c => [CONTINUOUS_KEYS[c.id], c.accelerator]))
+  for (const [action, name] of Object.entries(CONTINUOUS_KEYS)) {
+    if (continuousKeys[name] && !currentHotkeys.some(key => key.action === action)) currentHotkeys.push({ accelerator: continuousKeys[name], action })
+  }
+  const settings = await store.getSettings()
+  await store.saveSettings({ ...settings, ...continuousKeys, hotkeys: settings.hotkeys.map(apply) })
+  send('hotkeys:changed', { hotkeys: changed.filter(c => !CONTINUOUS_KEYS[c.id]), ...continuousKeys })
+}
+
 function syncFullscreenHotkeys() {
   fullscreenHotkeys.configure(fullscreenBindings, (key, pressedAt) => dispatchHotkey(key, pressedAt, true))
 }
@@ -901,6 +968,8 @@ function syncFullscreenHotkeys() {
 function watchHotkeys() {
   setInterval(() => {
     if (!currentHotkeys.length || hotkeyCapture || quitting) return
+    // KDE keeps its shortcuts by itself; the helper restarts if it goes away.
+    if (systemHotkeys) return
     if (linux.isWayland && shortcutsAvailable === false) return syncFullscreenHotkeys()
     const lost = currentHotkeys.filter((h) => h.accelerator && !globalShortcut.isRegistered(h.accelerator))
     if (!lost.length) {
@@ -1002,6 +1071,18 @@ function registerIpc() {
     return app.isPackaged && !process.env.CLIPPER_TEST_DATA && (!linux.isLinux || Boolean(process.env.APPIMAGE))
   }
 
+  /** On Linux, points the updater at the newest version that has a Linux package. */
+  async function checkForUpdates() {
+    if (linux.isLinux) {
+      const response = await net.fetch('https://api.github.com/repos/monzabj/cliply/releases?per_page=30', { headers: { Accept: 'application/vnd.github+json' } })
+      if (!response.ok) throw new Error(`GitHub respondió ${response.status}`)
+      const tag = linux.newestLinuxRelease(await response.json())
+      if (!tag) throw new Error('No hay una versión publicada para Linux.')
+      autoUpdater.setFeedURL({ provider: 'generic', url: `https://github.com/monzabj/cliply/releases/download/${tag}` })
+    }
+    return autoUpdater.checkForUpdates()
+  }
+
   ipcMain.handle('update:check', async () => {
     if (!canUpdate()) {
       setUpdateState({ status: 'unsupported' })
@@ -1009,7 +1090,7 @@ function registerIpc() {
     }
     setUpdateState({ status: 'checking', error: null })
     try {
-      await autoUpdater.checkForUpdates()
+      await checkForUpdates()
     } catch (err) {
       setUpdateState({ status: 'error', error: String((err && err.message) || err) })
     }
@@ -1046,7 +1127,7 @@ function registerIpc() {
   // badge — nothing is downloaded and nothing interrupts a game.
   if (canUpdate()) {
     setTimeout(() => {
-      autoUpdater.checkForUpdates().catch((err) => log.write('update', `chequeo fallo: ${err && err.message}`))
+      checkForUpdates().catch((err) => log.write('update', `chequeo fallo: ${err && err.message}`))
     }, 20000)
   }
 
@@ -1743,8 +1824,15 @@ function registerIpc() {
     }
   }))
 
+  ipcMain.handle('hotkeys:open-system', () => {
+    const program = linux.findProgram('systemsettings') || linux.findProgram('systemsettings5')
+    if (!program) return false
+    require('node:child_process').spawn(program, ['kcm_keys'], { env: linux.hostEnv(), detached: true, stdio: 'ignore' })
+      .on('error', error => log.write('hotkey', error.message)).unref()
+    return true
+  })
   ipcMain.handle('hotkeys:register', (_e, hotkeys) => registerHotkeys(hotkeys))
-  ipcMain.handle('hotkeys:capture',(_e,listening)=>{clearTimeout(hotkeyCaptureTimer);hotkeyCapture=!!listening;if(hotkeyCapture){fullscreenHotkeys.stop();globalShortcut.unregisterAll();hotkeyCaptureTimer=setTimeout(()=>{hotkeyCapture=false;void registerHotkeys(clipHotkeys)},20000)}else return registerHotkeys(clipHotkeys)})
+  ipcMain.handle('hotkeys:capture',(_e,listening)=>{clearTimeout(hotkeyCaptureTimer);hotkeyCapture=!!listening;if(hotkeyCapture){systemHotkeys?.pause();fullscreenHotkeys.stop();globalShortcut.unregisterAll();hotkeyCaptureTimer=setTimeout(()=>{hotkeyCapture=false;void registerHotkeys(clipHotkeys)},20000)}else return registerHotkeys(clipHotkeys)})
 
   ipcMain.handle('shots:take', async (_e, action, sessionId) => {
     const res = await takeScreenshot(action || 'shot', sessionId)
@@ -1943,6 +2031,7 @@ if (!gotLock) {
   let nativeStopped = false
   app.on('before-quit', (e) => {
     quitting = true
+    systemHotkeys?.stop()
     fullscreenHotkeys.stop()
     globalShortcut.unregisterAll()
 

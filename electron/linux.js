@@ -48,23 +48,35 @@ function findProgram(name) {
 // --- Wayland sources ----------------------------------------------------------
 
 // A Wayland application cannot list screens or windows: the desktop's own
-// dialog shows them and hands back only the one the person picked. These two
-// entries stand for "ask with that dialog".
-const WAYLAND_SOURCES = [
-  { id: 'wayland:screen', type: 'screen', es: 'Pantalla', en: 'Screen' },
-  { id: 'wayland:window', type: 'window', es: 'Ventana', en: 'Window' },
-]
-function waylandSource(entry, es) {
+// dialog shows them and hands back only the one the person picked. A source is
+// therefore just an identity; what it shows is chosen each time it starts.
+function waylandSource(id, name) {
   return {
-    id: entry.id, name: es ? entry.es : entry.en, type: entry.type, displayId: null,
-    width: null, height: null, devicePath: entry.id, displayLabel: null, thumbnail: null, appIcon: null,
+    id, name, type: 'screen', displayId: null, width: null, height: null,
+    devicePath: id, displayLabel: null, thumbnail: null, appIcon: null,
   }
 }
-const waylandSources = es => WAYLAND_SOURCES.map(entry => waylandSource(entry, es))
-/** References saved under X11 keep working: only the kind of source matters. */
-function resolveWayland(ref, es) {
-  const entry = ref && WAYLAND_SOURCES.find(source => source.type === ref.type)
-  return entry ? waylandSource(entry, es) : null
+const waylandSources = es => [waylandSource('wayland:ask', es ? 'Elegir al empezar' : 'Choose when it starts')]
+/** References saved under X11 keep working as sources of their own. */
+function resolveWayland(ref) {
+  if (!ref) return null
+  const id = String(ref.id || '').startsWith('wayland:') ? ref.id : `wayland:${ref.devicePath || ref.id}`
+  return waylandSource(id, ref.name)
+}
+
+// --- updates --------------------------------------------------------------------
+
+/**
+ * Linux-only versions are not marked as GitHub's latest release, because the
+ * Windows installer and updater follow that mark. Picks the newest stable
+ * version that carries a Linux package.
+ */
+function newestLinuxRelease(releases) {
+  const number = tag => tag.slice(1).split('.').map(Number)
+  return (Array.isArray(releases) ? releases : [])
+    .filter(r => !r.draft && !r.prerelease && /^v\d+\.\d+\.\d+$/.test(r.tag_name) && r.assets?.some(a => a.name === 'latest-linux.yml'))
+    .map(r => r.tag_name)
+    .sort((a, b) => { const x = number(a), y = number(b); return y[0] - x[0] || y[1] - x[1] || y[2] - x[2] })[0] || null
 }
 
 // --- global shortcuts -----------------------------------------------------------
@@ -118,6 +130,6 @@ function cacheDir() {
 }
 
 module.exports = {
-  isLinux, isWayland, hostEnv, mediaEnv, findProgram, waylandSources, resolveWayland, shortcutsPortal, commandFrom,
+  isLinux, isWayland, hostEnv, mediaEnv, findProgram, waylandSources, resolveWayland, newestLinuxRelease, shortcutsPortal, commandFrom,
   autostartEntry, applyAutostart, cacheDir,
 }

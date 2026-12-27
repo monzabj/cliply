@@ -1,4 +1,4 @@
-import type { ClipperAPI, DesktopBridge, ShotResult, ClipBatchResult } from './api'
+import type { ClipperAPI, DesktopBridge, ShotResult, ClipBatchResult, HotkeyChange } from './api'
 import type {
   CaptureSource,
   ClipFormat,
@@ -22,6 +22,9 @@ export function createDesktopAPI(bridge: DesktopBridge): ClipperAPI {
     isDesktop: true,
     platform: bridge.platform,
     wayland: Boolean(bridge.wayland),
+    systemShortcuts: Boolean(bridge.systemShortcuts),
+    openSystemShortcuts: () => bridge.invoke<boolean>('hotkeys:open-system'),
+    onHotkeysChanged: cb => bridge.on('hotkeys:changed', change => cb(change as HotkeyChange)),
     onFrameRequest: cb => bridge.on('shot:frame-request', request => cb(request as { id: string; sessionId: string | null })),
     sendFrame: (id, png) => bridge.invoke<void>('shot:frame', id, png),
     continuousStatus:()=>bridge.invoke<ContinuousState>('continuous:status'),

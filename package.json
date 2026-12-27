@@ -1,7 +1,8 @@
 {
   "name": "clipper",
-  "version": "2.4.5",
+  "version": "2.4.6",
   "private": true,
+  "clipperPlatforms": ["linux"],
   "scripts": {
     "dev": "next dev",
     "build": "next build",
@@ -19,6 +20,7 @@
     "build:audio": "node scripts/build-audio-worker.cjs",
     "test:audio:integration": "node test/audio.integration.cjs",
     "test:continuous:integration": "node test/continuous.integration.cjs",
+    "test:kde:integration": "node test/kde.integration.cjs",
     "test:linux:integration": "node test/linux.integration.cjs",
     "test:trim:integration": "node test/trim.integration.cjs",
     "build:online-installer": "node scripts/build-online-installer.cjs"

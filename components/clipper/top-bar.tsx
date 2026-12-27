@@ -28,6 +28,7 @@ export function TopBar() {
     setPage,
     hotkeyFailures,
     openLog,
+    api,
   } = useClipper()
   const t = useT()
 
@@ -83,7 +84,7 @@ export function TopBar() {
             {armed
               ? sessions
                   .filter((s) => s.status === 'armed' || s.status === 'saving')
-                  .map((s) => s.sourceLabel ?? s.name)
+                  .map((s) => (api?.wayland ? s.name : s.sourceLabel ?? s.name))
                   .join(' · ')
               : ready
                 ? t('top.readyWith', { n: ready })

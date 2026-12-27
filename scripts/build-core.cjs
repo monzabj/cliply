@@ -9,7 +9,8 @@ if (process.platform === 'win32') {
   copyFileSync(path.join(cwd, 'target/release/ClipperHotkeys.exe'), path.join(cwd, '../electron/input/ClipperHotkeys.exe'))
 } else if (process.platform === 'linux') {
   const cwd = path.resolve(__dirname, '../native')
-  const args = ['--locked', '--release', '--lib', '--bin', 'ClipperInput']
+  const helpers = ['ClipperInput', 'ClipperShortcuts']
+  const args = ['--locked', '--release', '--lib', ...helpers.flatMap(name => ['--bin', name])]
   // Releases link against an old glibc so one build runs on every current
   // distribution. Requires cargo-zigbuild; local builds do not need it.
   const glibc = process.env.CLIPPER_GLIBC
@@ -17,6 +18,9 @@ if (process.platform === 'win32') {
   execFileSync('cargo', glibc ? ['zigbuild', ...args, '--target', `${target}.${glibc}`] : ['build', ...args], { cwd, stdio: 'inherit' })
   const out = path.join(cwd, 'target', ...(glibc ? [target] : []), 'release')
   copyFileSync(path.join(out, 'libclipper_core.so'), path.join(cwd, '../electron/clipper_core.node'))
-  copyFileSync(path.join(out, 'ClipperInput'), path.join(cwd, '../electron/input/ClipperInput'))
-  chmodSync(path.join(cwd, '../electron/input/ClipperInput'), 0o755)
+  for (const name of helpers) {
+    const file = path.join(cwd, '../electron/input', name)
+    copyFileSync(path.join(out, name), file)
+    chmodSync(file, 0o755)
+  }
 }

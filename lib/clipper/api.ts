@@ -30,6 +30,13 @@ export interface ShotResult {
   reason?: string
 }
 
+/** Keys edited outside Clipper. */
+export interface HotkeyChange {
+  hotkeys: { id: string; accelerator: string }[]
+  continuousToggleKey?: string
+  continuousMarkerKey?: string
+}
+
 export type ClipBatchAction = 'copy' | 'move' | 'delete'
 export interface ClipBatchResult {
   completed: string[]
@@ -42,6 +49,10 @@ export interface ClipperAPI {
   readonly platform: string
   /** The desktop's own dialog picks what to capture, once per capture. */
   readonly wayland: boolean
+  /** Shortcuts live in the desktop's own settings and can be edited there. */
+  readonly systemShortcuts: boolean
+  openSystemShortcuts(): Promise<boolean>
+  onHotkeysChanged(cb: (change: HotkeyChange) => void): () => void
   onFrameRequest(cb: (request: { id: string; sessionId: string | null }) => void): () => void
   sendFrame(id: string, png: ArrayBuffer | null): Promise<void>
   continuousStatus(): Promise<ContinuousState>
@@ -170,6 +181,7 @@ export interface ClipperAPI {
 export interface DesktopBridge {
   platform: string
   wayland?: boolean
+  systemShortcuts?: boolean
   invoke<T = unknown>(channel: string, ...args: unknown[]): Promise<T>
   on(channel: string, cb: (...args: unknown[]) => void): () => void
 }

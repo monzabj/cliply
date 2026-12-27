@@ -8,6 +8,8 @@ const { createHash } = require('node:crypto')
 const { execFile } = require('node:child_process')
 const linux = require('../electron/linux')
 const { StreamClock, describe, isOwn } = require('../electron/audio/linux-worker')
+const identity = require('../electron/source-identity')
+const { KdeShortcuts, toQt, fromQt } = require('../electron/kde-shortcuts')
 const skip = process.platform !== 'linux'
 
 test('system programs never inherit the AppImage libraries', () => {
@@ -16,10 +18,58 @@ test('system programs never inherit the AppImage libraries', () => {
   assert.equal('LD_LIBRARY_PATH' in env, false)
   assert.equal(env.HOME, '/h')
 })
-test('Wayland resolves saved X11 references by kind without inventing sources', () => {
-  assert.equal(linux.resolveWayland({ type: 'screen', devicePath: 'x11:DP-1:0' }, true).id, 'wayland:screen')
-  assert.equal(linux.resolveWayland({ type: 'window', id: 'window:1:0' }, false).name, 'Window')
-  assert.equal(linux.resolveWayland(null, true), null)
+test('Wayland sources keep their own identity whatever the desktop shares through them', () => {
+  const a = linux.resolveWayland({ type: 'screen', id: 'wayland:a', name: 'Juego' }), b = linux.resolveWayland({ type: 'screen', id: 'wayland:b', name: 'Discord' })
+  assert.deepEqual([a.id, a.name, b.id], ['wayland:a', 'Juego', 'wayland:b'])
+  assert.equal(identity.samePhysicalSource(a, b), false)
+  assert.equal(linux.resolveWayland({ type: 'window', id: 'window:1:0', name: 'x' }).id, 'wayland:window:1:0')
+  assert.equal(linux.resolveWayland(null), null)
+})
+test('a key follows a Wayland source instead of pinning it, so a removed source stays removed', () => {
+  const source = { id: 'wayland:a', type: 'screen', devicePath: 'wayland:a' }
+  const [key] = identity.pinHotkeys({ sessions: [{ id: 's', source }], hotkeys: [{ id: 'k', sessionId: 's', pinned: true, target: source }] })
+  assert.equal(Boolean(key.pinned || key.target), false)
+})
+test('the updater follows the newest Linux build even when GitHub marks another version as latest', () => {
+  const release = (tag_name, names, extra) => ({ tag_name, assets: names.map(name => ({ name })), ...extra })
+  assert.equal(linux.newestLinuxRelease([
+    release('v2.10.0', ['latest.yml']), release('v3.0.0', ['latest-linux.yml'], { prerelease: true }),
+    release('v2.4.5', ['latest.yml', 'latest-linux.yml']), release('v2.4.10', ['latest-linux.yml']), release('installer', ['latest-linux.yml']),
+  ]), 'v2.4.10')
+  assert.equal(linux.newestLinuxRelease({ message: 'limit' }), null)
+})
+test('KDE keys convert both ways, including ones Clipper does not name', () => {
+  assert.equal(toQt('F8'), 0x01000037)
+  assert.equal(toQt('CommandOrControl+Shift+F9'), 0x06000000 + 0x01000038)
+  assert.equal(toQt('Alt+á'), 0x08000000 + 0xc1)
+  assert.equal(toQt(''), 0)
+  for (const key of ['F8', 'CommandOrControl+Alt+Shift+K', 'Super+Space', 'Plus', 'CommandOrControl+PageUp', '0x10000aa']) assert.equal(fromQt(toQt(key)), key)
+})
+test('System Settings wins unless the key was changed inside Clipper', { skip }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clipper-kde-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  // Stands in for KGlobalAccel: the stored key wins over an unforced request.
+  const helper = path.join(dir, 'helper')
+  fs.writeFileSync(helper, `#!${process.execPath}
+const keys = { a: ${toQt('F8')} }
+console.log('ready')
+require('readline').createInterface({ input: process.stdin }).on('line', line => {
+  const [kind, id, , key, , force] = line.split('\t')
+  if (kind === 'set') { if (force === '1' || !(id in keys)) keys[id] = id === 'taken' ? 0 : Number(key); console.log('bound\t' + id + '\t' + keys[id]) }
+  if (kind === 'drop') delete keys[id]
+  if (kind === 'end') { console.log('done'); if (keys.live) { console.log('changed\tlive\t${toQt('F10')}'); console.log('pressed\tlive\t5') } }
+}).on('close', () => process.exit())
+`, { mode: 0o755 })
+  const pressed = [], edited = []
+  const kde = new KdeShortcuts({ file: path.join(dir, 'state.json'), executable: helper, onPress: (...a) => pressed.push(a), onChange: c => edited.push(...c) })
+  t.after(() => kde.stop())
+  const key = (id, accelerator) => ({ id, accelerator, label: id, fallback: '' })
+  assert.deepEqual(await kde.configure([key('a', 'F5'), key('taken', 'F6')]), { failed: ['taken'], changed: [{ id: 'a', accelerator: 'F8' }] })
+  assert.deepEqual(await kde.configure([key('a', 'F8')]), { failed: [], changed: [] })
+  assert.deepEqual(await kde.configure([key('a', 'F11'), key('live', 'F9')]), { failed: [], changed: [] })
+  await new Promise(resolve => setTimeout(resolve, 200))
+  assert.deepEqual(edited, [{ id: 'live', accelerator: 'F10' }])
+  assert.deepEqual(pressed, [['live', 5]])
 })
 test('external commands accept only known actions and sane durations', () => {
   assert.deepEqual(linux.commandFrom(['clipper', '--clip']), { action: 'clip', seconds: null })

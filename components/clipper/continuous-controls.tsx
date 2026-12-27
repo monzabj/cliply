@@ -32,7 +32,7 @@ export function ContinuousControls() {
     setSource('')
   }, [c.open])
   React.useEffect(() => {
-    if (c.open) setSource(current => current || matchSourceIdentity(sources, settings.continuousSource)?.id || '')
+    if (c.open) setSource(current => current || (api?.wayland ? sources[0]?.id : matchSourceIdentity(sources, settings.continuousSource)?.id) || '')
   }, [c.open, sources, settings.continuousSource])
   const beginDialog = () => c.setOpen(true)
   if (!isDesktop) return null
@@ -65,7 +65,7 @@ export function ContinuousControls() {
         }}>
           <label className="grid gap-1.5 text-sm">Nombre del archivo<Input aria-label="Nombre del archivo" value={name} onChange={e => setName(e.target.value)} required maxLength={120} /></label>
           <label className="grid gap-1.5 text-sm">Carpeta de destino<div className="flex gap-2"><Input aria-label="Carpeta de destino" value={directory} onChange={e => setDirectory(e.target.value)} required /><Button type="button" variant="outline" aria-label="Elegir carpeta" onClick={async () => { const dir = await api?.chooseRecordingDir(); if (dir) setDirectory(dir) }}><FolderOpen className="size-4" /></Button></div></label>
-          <label className="grid gap-1.5 text-sm">Pantalla o ventana<select className="h-9 rounded-md border bg-background px-3" aria-label="Fuente de grabación" required value={source} onChange={e => setSource(e.target.value)}><option value="">Elegí qué grabar</option>{sources.map(s => <option key={s.id} value={s.id}>{s.name}{s.width ? ` · ${s.width}×${s.height}` : ''}</option>)}</select></label>
+          <label className="grid gap-1.5 text-sm">{api?.wayland ? 'Fuente' : 'Pantalla o ventana'}<select className="h-9 rounded-md border bg-background px-3" aria-label="Fuente de grabación" required value={source} onChange={e => setSource(e.target.value)}><option value="">Elegí qué grabar</option>{sources.map(s => <option key={s.id} value={s.id}>{s.name}{s.width ? ` · ${s.width}×${s.height}` : ''}</option>)}</select></label>
           <div className="grid gap-3 rounded-lg border p-3">
             <Keybind label="Iniciar / detener (opcional)" value={settings.continuousToggleKey} forbidden={[...settings.hotkeys.map(h => h.accelerator), settings.continuousMarkerKey]} onChange={value => updateSettings({ continuousToggleKey: value })} />
             <Keybind label="Marcar destacado (opcional)" value={settings.continuousMarkerKey} forbidden={[...settings.hotkeys.map(h => h.accelerator), settings.continuousToggleKey]} onChange={value => updateSettings({ continuousMarkerKey: value })} />

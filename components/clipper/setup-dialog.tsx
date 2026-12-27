@@ -16,7 +16,7 @@ import { useT } from '@/lib/i18n'
  * recording two at once.
  */
 export function SetupDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { sources, settings, updateSettings, refreshSources, api } = useClipper()
+  const { sources, settings, updateSettings, refreshSources, api, armSession } = useClipper()
   const t = useT()
 
   const screens = React.useMemo(() => sources.filter((s) => s.type === 'screen'), [sources])
@@ -43,7 +43,18 @@ export function SetupDialog({ open, onClose }: { open: boolean; onClose: () => v
 
   async function finish() {
     const chosen = screens.filter((s) => picked.includes(s.id))
-    const { sessions, hotkeys } = configureScreens(settings, chosen)
+    // On Wayland there is nothing to pick here: the first source starts out
+    // empty and the desktop asks what it shows.
+    const uid = `wayland:${crypto.randomUUID()}`
+    const name = t('capture.sourceName', { n: 1 })
+    const { sessions, hotkeys } = !api?.wayland
+      ? configureScreens(settings, chosen)
+      : {
+          hotkeys: settings.hotkeys,
+          sessions: settings.sessions.some((s) => s.source)
+            ? settings.sessions
+            : settings.sessions.map((s, i) => (i ? s : { ...s, name, source: { id: uid, name, type: 'screen' as const, devicePath: uid }, autoArm: true })),
+        }
 
     await updateSettings({
       sessions,
@@ -53,6 +64,7 @@ export function SetupDialog({ open, onClose }: { open: boolean; onClose: () => v
       ...(folder ? { clipsDir: folder } : {}),
     })
     onClose()
+    if (api?.wayland && sessions[0]?.source) void armSession(sessions[0].id)
   }
 
   return (
@@ -61,11 +73,11 @@ export function SetupDialog({ open, onClose }: { open: boolean; onClose: () => v
         <DialogHeader>
           <DialogTitle>{t('setup.title')}</DialogTitle>
           <DialogDescription>
-            {screens.length === 1 ? t('setup.oneFound') : t('setup.manyFound', { n: screens.length })}
+            {api?.wayland || screens.length === 1 ? t('setup.oneFound') : t('setup.manyFound', { n: screens.length })}
           </DialogDescription>
         </DialogHeader>
 
-        <div className={cn('grid gap-3', screens.length > 1 ? 'sm:grid-cols-2' : 'sm:grid-cols-1')}>
+        {!api?.wayland && <div className={cn('grid gap-3', screens.length > 1 ? 'sm:grid-cols-2' : 'sm:grid-cols-1')}>
           {screens.map((s) => {
             const active = picked.includes(s.id)
             return (
@@ -108,11 +120,11 @@ export function SetupDialog({ open, onClose }: { open: boolean; onClose: () => v
               </button>
             )
           })}
-        </div>
+        </div>}
 
-        <p className="text-xs text-muted-foreground">
+        {!api?.wayland && <p className="text-xs text-muted-foreground">
           {picked.length > 1 ? t('setup.hintMulti', { n: picked.length }) : t('setup.hintSingle')}
-        </p>
+        </p>}
 
         {/* where the clips live */}
         <div className="flex flex-col gap-2 rounded-xl border bg-surface p-3">
