@@ -46,7 +46,8 @@ their update metadata under `vX.Y.Z`. Installed copies offer updates in
 Settings → Version.
 
 The reusable downloaders are published separately under the `installer` tag. The
-Linux one is `packaging/Clipper-Installer-Linux.sh`, uploaded as is.
+Linux one is `packaging/Clipper-Installer-Linux.sh`; the release workflow uploads
+it when it changes.
 Build it with `pnpm build:online-installer` when its own code changes. Run
 `dist/Clipper-Installer.exe --verify-download` to test the real download and
 SHA-256 check without running setup.

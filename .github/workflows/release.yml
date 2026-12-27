@@ -183,8 +183,8 @@ jobs:
       - name: Install the portable glibc linker
         run: |
           rustup update stable --no-self-update
-          pipx install cargo-zigbuild==0.25.1
-          pipx inject cargo-zigbuild ziglang==0.13.0 --include-apps
+          python3 -m pip install --break-system-packages cargo-zigbuild==0.25.1 ziglang==0.13.0
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:native
         env:
@@ -205,6 +205,7 @@ jobs:
           if [ "$(printf '%s\nGLIBC_2.28\n' "$newest" | sort -V | tail -1)" != GLIBC_2.28 ]; then
             echo "Native helpers need $newest"; exit 1
           fi
+      - run: cp packaging/Clipper-Installer-Linux.sh dist/
       - uses: actions/upload-artifact@v4
         with:
           name: linux
@@ -213,6 +214,7 @@ jobs:
           path: |
             dist/*.AppImage
             dist/latest-linux.yml
+            dist/Clipper-Installer-Linux.sh
 
   # Adds the package to the release created by the Windows job, once both built.
   linux-publish:
@@ -234,9 +236,16 @@ jobs:
           names=$(gh release view "v$VERSION" --json assets --jq '.assets[].name')
           if grep -qxF latest-linux.yml <<< "$names"; then
             echo "v$VERSION already includes the Linux package."
-            exit 0
+          else
+            # The updater reads latest-linux.yml, so it goes up last. An AppImage
+            # without it comes from an interrupted upload.
+            gh release upload "v$VERSION" "dist/$file" --clobber
+            gh release upload "v$VERSION" dist/latest-linux.yml
           fi
-          # The updater reads latest-linux.yml, so it goes up last. An AppImage
-          # without it comes from an interrupted upload.
-          gh release upload "v$VERSION" "dist/$file" --clobber
-          gh release upload "v$VERSION" dist/latest-linux.yml
+          # Stable download URL; replaced only when the script itself changed.
+          script=Clipper-Installer-Linux.sh
+          digest="sha256:$(sha256sum "dist/$script" | cut -d' ' -f1)"
+          published=$(gh api "repos/$GH_REPO/releases/tags/installer" --jq ".assets[] | select(.name == \"$script\") | .digest")
+          if [ "$published" != "$digest" ]; then
+            gh release upload installer "dist/$script" --clobber
+          fi
