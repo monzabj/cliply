@@ -118,8 +118,8 @@ class KdeShortcuts {
     this.paused = false
     this.start()
     const clean = text => String(text).replace(/[\t\r\n]+/g, ' ')
-    const lines = []
-    for (const id of Object.keys(this.agreed)) if (!bindings.some(item => item.id === id)) { lines.push(`drop\t${id}`); delete this.agreed[id] }
+    const lines = [['keep', ...bindings.map(item => item.id)].join('\t')]
+    for (const id of Object.keys(this.agreed)) if (!bindings.some(item => item.id === id)) delete this.agreed[id]
     for (const item of bindings) {
       // Someone chose this key inside Clipper since both sides last agreed, so
       // it wins. Otherwise System Settings has the last word.

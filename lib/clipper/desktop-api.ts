@@ -23,6 +23,7 @@ export function createDesktopAPI(bridge: DesktopBridge): ClipperAPI {
     platform: bridge.platform,
     wayland: Boolean(bridge.wayland),
     systemShortcuts: Boolean(bridge.systemShortcuts),
+    forgetSource: id => bridge.invoke<void>('sources:forget', id),
     openSystemShortcuts: () => bridge.invoke<boolean>('hotkeys:open-system'),
     onHotkeysChanged: cb => bridge.on('hotkeys:changed', change => cb(change as HotkeyChange)),
     onFrameRequest: cb => bridge.on('shot:frame-request', request => cb(request as { id: string; sessionId: string | null })),

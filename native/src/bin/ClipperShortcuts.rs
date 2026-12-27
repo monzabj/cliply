@@ -3,7 +3,7 @@
 //!
 //! Reads tab separated commands from stdin:
 //!   set <id> <name> <qt key> <default qt key> <force 0|1>
-//!   drop <id>        forget the shortcut
+//!   keep <id>...     forget every other shortcut Clipper ever registered
 //!   end              answers "done" once everything before it was applied
 //!   pause            release the keys, keeping them in System Settings
 //! Writes: ready, bound <id> <qt key>, done, pressed <id> <ms>, changed <id> <qt key>.
@@ -66,6 +66,15 @@ mod linux {
 
     fn action<'a>(id: &'a str, name: &'a str) -> [&'a str; 4] {
         [COMPONENT, id, "Clipper", name]
+    }
+
+    fn known_shortcuts(connection: &Connection, proxy: &Proxy) -> Vec<String> {
+        let read = || -> zbus::Result<Vec<String>> {
+            let path: zbus::zvariant::OwnedObjectPath = proxy.call("getComponent", &(COMPONENT,))?;
+            Proxy::new(connection, SERVICE, path, "org.kde.kglobalaccel.Component")?
+                .call("shortcutNames", &())
+        };
+        read().unwrap_or_default()
     }
 
     pub fn run() -> Result<(), Box<dyn Error>> {
@@ -163,9 +172,16 @@ mod linux {
                     active.insert(id.into(), name.into());
                     emit(&format!("bound\t{id}\t{}", first_key(&bound)));
                 }
-                ["drop", id] => {
-                    active.remove(id);
-                    let _: Result<bool, _> = proxy.call("unregister", &(COMPONENT, id));
+                ["keep", ..] => {
+                    // Asked of KDE instead of remembered: a leftover from a crash
+                    // or a deleted profile would silently hold on to its key.
+                    for id in known_shortcuts(&connection, &proxy) {
+                        if !part[1..].contains(&id.as_str()) {
+                            active.remove(&id);
+                            let _: Result<bool, _> =
+                                proxy.call("unregister", &(COMPONENT, id.as_str()));
+                        }
+                    }
                 }
                 ["pause"] => release(&active),
                 ["end"] => emit("done"),

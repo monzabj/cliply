@@ -468,6 +468,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
       await serialize(async () => {
         if (cancelled()) return
         const s = settingsRef.current
+        let hint: ReturnType<typeof setTimeout> | undefined
         try {
           let resolved: CaptureSource | null = null
 
@@ -486,7 +487,8 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
             if (resolved && api.wayland) {
               resolved = { ...resolved, name: config.name }
               // The desktop's dialog does not say which source is asking.
-              toast.info(t('capture.choosing', { name: config.name }), { id: `choose-${id}`, duration: 60000 })
+              // A remembered source starts without one, so give it a moment.
+              hint = setTimeout(() => toast.info(t('capture.choosing', { name: config.name }), { id: `choose-${id}`, duration: 60000 }), 1500)
             }
             if (resolved) {
               // Identifiers drift between runs; write back what actually matched
@@ -557,6 +559,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
           // The mic is recorded as its own layer, so the capture stream stays pure
           // game audio and the two can be balanced afterwards.
           const stream = display
+          clearTimeout(hint)
           toast.dismiss(`choose-${id}`)
           if (s.captureMic) await ensureMic()
 
@@ -603,7 +606,6 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
           })
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err)
-          toast.dismiss(`choose-${id}`)
           if (cancelled()) return
           nativeOk.current = null
           // Every attempt opens the desktop's dialog, so a cancelled one is final.
@@ -612,6 +614,9 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
           if (!background && !/permission|abort|not ?allowed/i.test(message)) {
             toast.error(t('toast.captureFailed', { error: message }))
           }
+        } finally {
+          clearTimeout(hint)
+          toast.dismiss(`choose-${id}`)
         }
       })
     },

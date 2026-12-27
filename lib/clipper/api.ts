@@ -51,6 +51,8 @@ export interface ClipperAPI {
   readonly wayland: boolean
   /** Shortcuts live in the desktop's own settings and can be edited there. */
   readonly systemShortcuts: boolean
+  /** Makes the desktop ask again what this source records. */
+  forgetSource(id: string): Promise<void>
   openSystemShortcuts(): Promise<boolean>
   onHotkeysChanged(cb: (change: HotkeyChange) => void): () => void
   onFrameRequest(cb: (request: { id: string; sessionId: string | null }) => void): () => void

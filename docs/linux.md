@@ -33,8 +33,10 @@ distribuciones con musl.
 
 En Wayland, **Captura → Agregar fuente** abre el diálogo del escritorio, donde
 elegís una pantalla, una ventana o una región. **Cambiar** vuelve a abrirlo. El
-escritorio puede preguntar otra vez cada vez que abrís Clipper. Si lo cancelás,
-no se repite hasta que toques Armar, Empezar o uses un atajo.
+permiso de cada fuente se guarda en `~/.config/clipper/portal-permissions.json`,
+así que el escritorio no vuelve a preguntar al abrir Clipper si le permitiste
+recordarlo. Pregunta de nuevo si lo que compartías ya no existe. Si cancelás el
+diálogo, no se repite hasta que toques Armar, Empezar o uses un atajo.
 
 ## Atajos en KDE Plasma
 

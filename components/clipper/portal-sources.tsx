@@ -70,7 +70,7 @@ export function PortalSources() {
 }
 
 function PortalSource({ config }: { config: SessionConfig }) {
-  const { settings, sessions, previewStreamFor, armSession, disarmSession, removeSession, updateSession } = useClipper()
+  const { api, settings, sessions, previewStreamFor, armSession, disarmSession, removeSession, updateSession } = useClipper()
   const t = useT()
   const video = React.useRef<HTMLVideoElement>(null)
   const [name, setName] = React.useState(config.name)
@@ -95,8 +95,9 @@ function PortalSource({ config }: { config: SessionConfig }) {
     else setName(config.name)
   }
 
-  function change() {
+  async function change() {
     disarmSession(config.id)
+    await api?.forgetSource(config.source!.id)
     void armSession(config.id)
   }
 
@@ -168,8 +169,8 @@ function PortalSource({ config }: { config: SessionConfig }) {
           >
             {starting ? t('capture.starting') : armed ? t('capture.disarmSession') : t('capture.armSession')}
           </Button>
-          {armed && (
-            <Button size="sm" variant="outline" onClick={change}>
+          {!starting && (
+            <Button size="sm" variant="outline" onClick={() => void change()}>
               <RefreshCcw data-icon="inline-start" />
               {t('capture.changeSource')}
             </Button>

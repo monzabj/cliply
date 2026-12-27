@@ -50,6 +50,8 @@ if (process.env.CLIPPER_TEST_DATA) app.setPath('userData', process.env.CLIPPER_T
 const { getForegroundWindow } = require('./foreground')
 const linux = require('./linux')
 const kde = require('./kde-shortcuts')
+const { createPortalMemory } = require('./portal-memory')
+let portalMemory = null
 
 const DEV_URL = process.env.ELECTRON_RENDERER_URL
 const isDev = Boolean(DEV_URL)
@@ -483,6 +485,7 @@ async function captureStill(sessionSource, sessionId) {
     // one would open its sharing dialog on every screenshot.
     const live = await requestFrame(sessionId)
     if (live) return live
+    portalMemory?.expect(null)
   }
   const types = sessionSource && sessionSource.type === 'window' ? ['window'] : ['screen']
   const size =
@@ -784,7 +787,9 @@ function setupDisplayMediaHandler() {
     async (_request, callback) => {
       // The desktop's dialog offers screens and windows together.
       const types = linux.isWayland ? ['screen', 'window'] : selectedSource?.type === 'window' ? ['window'] : ['screen']
-      // On Wayland this opens the desktop's sharing dialog; cancelling rejects.
+      // On Wayland this opens the desktop's sharing dialog, unless it already
+      // allowed this source; cancelling rejects.
+      portalMemory?.expect(selectedSource?.id)
       const sources = await desktopCapturer.getSources({ types, thumbnailSize: { width: 0, height: 0 } }).catch(() => [])
 
       // With a source chosen, capture that one or nothing at all. The old
@@ -1014,6 +1019,7 @@ function registerIpc() {
   ipcMain.handle('settings:save', async (_e, settings) => {
     const saved = await store.saveSettings(settings)
     applyLoginItem(saved)
+    portalMemory?.keepOnly(saved.sessions.map(s => linux.resolveWayland(s.source)?.id).filter(Boolean))
     await inputs.configure()
     appAudio.configure(saved)
     return saved
@@ -1037,6 +1043,7 @@ function registerIpc() {
 
   ipcMain.handle('sources:resolve', (_e, ref) => ref ? resolveCaptureSource(ref) : null)
 
+  ipcMain.handle('sources:forget', (_e, id) => { portalMemory?.forget(String(id)) })
   ipcMain.handle('sources:select', (_e, source) => {
     selectedSource = source
   })
@@ -1988,6 +1995,7 @@ if (!gotLock) {
       }
     }
     native.setDisplayResolver(resolveCaptureSource)
+    portalMemory = createPortalMemory(path.join(app.getPath('userData'), 'portal-permissions.json'))
     registerProtocols()
     setupDisplayMediaHandler()
     registerIpc()
@@ -2031,6 +2039,7 @@ if (!gotLock) {
   let nativeStopped = false
   app.on('before-quit', (e) => {
     quitting = true
+    portalMemory?.collect()
     systemHotkeys?.stop()
     fullscreenHotkeys.stop()
     globalShortcut.unregisterAll()

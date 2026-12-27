@@ -24,22 +24,28 @@ const systemKeys = id => execFileSync('gdbus', ['call', '--session', '-d', 'org.
 /** The call System Settings makes when a person edits a key. */
 const editInSystem = (id, key) => execFileSync('gdbus', ['call', '--session', '-d', 'org.kde.kglobalaccel', '-o', '/kglobalaccel', '-m', 'org.kde.KGlobalAccel.setForeignShortcutKeys', JSON.stringify(['clipper', id, 'Clipper', id]), `[([${toQt(key)},0,0,0],)]`])
 
+async function start() {
+  log = ''
+  child = spawn(executable, [...args, '--remote-debugging-port=0'], { env: { ...process.env, CLIPPER_TEST_DATA: profile }, stdio: ['ignore', 'ignore', 'pipe'] })
+  child.stderr.on('data', d => { log += d })
+  browser = await chromium.connectOverCDP(await waitFor(() => /listening on (ws:\S+)/.exec(log)?.[1], 'No endpoint'))
+  page = await waitFor(() => browser.contexts()[0].pages().find(p => p.url().startsWith('app:')), 'No renderer')
+}
+
 async function main() {
   profile = await fs.mkdtemp(path.join(os.tmpdir(), 'clipper-kde-test-'))
   await fs.mkdir(path.join(root, '.test-artifacts'), { recursive: true })
   await fs.writeFile(path.join(profile, 'settings.json'), JSON.stringify({
     setupDone: true, clipsDir: path.join(profile, 'clips'), captureMic: false, captureSystemAudio: false, language: 'es',
   }))
-  child = spawn(executable, [...args, '--remote-debugging-port=0'], { env: { ...process.env, CLIPPER_TEST_DATA: profile }, stdio: ['ignore', 'ignore', 'pipe'] })
-  child.stderr.on('data', d => { log += d })
-  browser = await chromium.connectOverCDP(await waitFor(() => /listening on (ws:\S+)/.exec(log)?.[1], 'No endpoint'))
-  page = await waitFor(() => browser.contexts()[0].pages().find(p => p.url().startsWith('app:')), 'No renderer')
+  await start()
   await waitFor(() => systemKeys('default-30').includes(String(toQt('F8'))), 'F8 is not a KDE shortcut')
   console.log('PASS keys are registered in KGlobalAccel')
 
   await page.locator('aside').getByText('Captura', { exact: true }).click()
   assert.equal(await page.getByText('Capturar una ventana').count(), 0)
-  const cards = page.locator('[data-portal-source]')
+  const all = () => page.locator('[data-portal-source]')
+  const cards = { first: () => all().first(), nth: n => all().nth(n), locator: x => all().locator(x) }
   await page.getByRole('button', { name: 'Agregar fuente', exact: true }).click()
   await waitFor(async () => await cards.locator('video').count() === 1, 'The first source did not start')
   await page.getByRole('button', { name: 'Agregar fuente', exact: true }).click()
@@ -88,6 +94,35 @@ async function main() {
     await fs.rm(process.env.CLIPPER_PORTAL_DENY)
     assert.equal((await invoke('settings:get')).sessions.length, 1)
     console.log('PASS cancelling the dialog leaves no source behind')
+  }
+  // CLIPPER_PORTAL_LOG gets a P for each dialog and an r for each restored permission.
+  if (process.env.CLIPPER_PORTAL_LOG) {
+    const quit = async () => {
+      spawnSync(executable, [...args, '--quit'], { env: { ...process.env, CLIPPER_TEST_DATA: profile }, timeout: 15000 })
+      await waitFor(() => child.exitCode !== null, 'Did not quit')
+    }
+    const dialogs = async () => (await fs.readFile(process.env.CLIPPER_PORTAL_LOG, 'utf8')).split('P').length - 1
+    const saved = async () => JSON.parse(await fs.readFile(path.join(profile, 'portal-permissions.json'), 'utf8'))
+    await page.getByRole('button', { name: 'Agregar fuente', exact: true }).click()
+    await waitFor(async () => await cards.locator('video').count() === 2, 'The source did not start')
+    for (let i = 1; i <= 2; i++) {
+      await pause(1500)
+      const before = await dialogs()
+      assert.equal(Object.keys(await saved()).length, 2, 'One permission per source')
+      await quit()
+      await start()
+      await page.locator('aside').getByText('Captura', { exact: true }).click()
+      await waitFor(async () => await cards.locator('video').count() === 2, `Sources did not come back after restart ${i}`)
+      assert.equal(await dialogs(), before, 'The desktop asked again')
+    }
+    console.log('PASS both sources come back after two restarts without a dialog')
+    const before = await dialogs()
+    await cards.first().getByRole('button', { name: 'Cambiar', exact: true }).click()
+    await waitFor(async () => await dialogs() === before + 1, 'Change must open the dialog')
+    await waitFor(async () => await cards.locator('video').count() === 2, 'The changed source did not start')
+    await cards.nth(1).getByRole('button', { name: /^Quitar/ }).click()
+    await waitFor(async () => Object.keys(await saved()).length === 1, 'The removed source kept its permission')
+    console.log('PASS change asks again and removal forgets the permission')
   }
   spawnSync(executable, [...args, '--quit'], { env: { ...process.env, CLIPPER_TEST_DATA: profile }, timeout: 15000 })
   await waitFor(() => child.exitCode !== null, 'Did not quit')

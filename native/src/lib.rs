@@ -4,6 +4,8 @@ mod desktop;
 #[cfg(target_os = "linux")]
 #[path = "desktop_linux.rs"]
 mod desktop;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod portal;
 mod ring;
 use napi_derive::napi;
 use std::{

@@ -123,6 +123,7 @@ export function createWebAPI(): ClipperAPI {
     platform: 'web',
     wayland: false,
     systemShortcuts: false,
+    forgetSource: async () => {},
     openSystemShortcuts: async () => false,
     onHotkeysChanged: () => () => {},
     onFrameRequest: () => () => {},

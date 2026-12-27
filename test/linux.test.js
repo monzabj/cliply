@@ -56,7 +56,7 @@ console.log('ready')
 require('readline').createInterface({ input: process.stdin }).on('line', line => {
   const [kind, id, , key, , force] = line.split('\t')
   if (kind === 'set') { if (force === '1' || !(id in keys)) keys[id] = id === 'taken' ? 0 : Number(key); console.log('bound\t' + id + '\t' + keys[id]) }
-  if (kind === 'drop') delete keys[id]
+  if (kind === 'keep') for (const old of Object.keys(keys)) if (!line.includes(old)) delete keys[old]
   if (kind === 'end') { console.log('done'); if (keys.live) { console.log('changed\tlive\t${toQt('F10')}'); console.log('pressed\tlive\t5') } }
 }).on('close', () => process.exit())
 `, { mode: 0o755 })
