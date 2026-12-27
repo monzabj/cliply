@@ -1,4 +1,4 @@
-name: Release Clipper for Windows
+name: Release Clipper
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
       - .github/workflows/release.yml
   workflow_dispatch:
 
-concurrency: clipper-windows-release
+concurrency: clipper-release
 
 jobs:
   channel:
@@ -162,3 +162,81 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $published = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq .tag_name
           if ($LASTEXITCODE -or $published -ne $tag) { throw "Latest release is not $tag" }
+
+  linux-build:
+    needs: channel
+    if: "!contains(needs.channel.outputs.version, '-beta.')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
+      - name: Install the portable glibc linker
+        run: |
+          rustup update stable --no-self-update
+          pipx install cargo-zigbuild==0.25.1
+          pipx inject cargo-zigbuild ziglang==0.13.0 --include-apps
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:native
+        env:
+          CLIPPER_GLIBC: '2.28'
+      - run: cargo test --release --locked --manifest-path native/Cargo.toml --bin ClipperInput
+      - run: pnpm test
+      - run: pnpm build
+      - run: pnpm exec electron-builder --linux AppImage --x64 --publish never
+      - name: Verify the Linux package
+        env:
+          VERSION: ${{ needs.channel.outputs.version }}
+        run: |
+          file="Clipper-$VERSION-linux-x86_64.AppImage"
+          digest=$(openssl dgst -sha512 -binary "dist/$file" | base64 -w0)
+          grep -qF "path: $file" dist/latest-linux.yml
+          grep -qF "sha512: $digest" dist/latest-linux.yml
+          newest=$(objdump -T electron/clipper_core.node electron/input/ClipperInput | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+          if [ "$(printf '%s\nGLIBC_2.28\n' "$newest" | sort -V | tail -1)" != GLIBC_2.28 ]; then
+            echo "Native helpers need $newest"; exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            dist/*.AppImage
+            dist/latest-linux.yml
+
+  # Adds the package to the release created by the Windows job, once both built.
+  linux-publish:
+    needs: [channel, release, linux-build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.channel.outputs.version }}
+        run: |
+          file="Clipper-$VERSION-linux-x86_64.AppImage"
+          names=$(gh release view "v$VERSION" --json assets --jq '.assets[].name')
+          if grep -qxF latest-linux.yml <<< "$names"; then
+            echo "v$VERSION already includes the Linux package."
+            exit 0
+          fi
+          # The updater reads latest-linux.yml, so it goes up last. An AppImage
+          # without it comes from an interrupted upload.
+          gh release upload "v$VERSION" "dist/$file" --clobber
+          gh release upload "v$VERSION" dist/latest-linux.yml

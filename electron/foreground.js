@@ -2,7 +2,7 @@ const { execFile } = require('node:child_process')
 let lastPid = 0
 let lastName = null
 
-function queryWindows() {
+function queryNative() {
   const answer = require('./clipper_core.node').foreground(lastPid)
   if (answer == null) return null
   if (!answer) return lastName
@@ -27,8 +27,8 @@ function execOnce(cmd, args) {
  */
 async function getForegroundWindow() {
   try {
-    if (process.platform === 'win32') {
-      const out = await queryWindows()
+    if (process.platform === 'win32' || process.platform === 'linux') {
+      const out = queryNative()
       return out && !/clipper/i.test(out) ? out : null
     }
     if (process.platform === 'darwin') {
@@ -37,8 +37,7 @@ async function getForegroundWindow() {
         'tell application "System Events" to get name of first application process whose frontmost is true',
       ])
     }
-    const out = await execOnce('xdotool', ['getactivewindow', 'getwindowname'])
-    return out || null
+    return null
   } catch {
     return null
   }

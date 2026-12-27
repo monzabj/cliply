@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const os = require('node:os')
-const core = process.platform === 'win32' && require('../electron/clipper_core.node')
+const core = ['win32', 'linux'].includes(process.platform) && require('../electron/clipper_core.node')
 
 test('native ring streams wrapped segments and rebases the selected keyframe', {skip: !core}, async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'clipper-ring-test-'))

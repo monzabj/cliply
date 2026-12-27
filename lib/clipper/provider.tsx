@@ -4,7 +4,7 @@ import * as React from 'react'
 import useSWR from 'swr'
 import { toast } from 'sonner'
 import { getClipper, type ClipperAPI } from './api'
-import { AudioRing, RollingRecorder } from './recorder'
+import { AudioRing, grabFrame, RollingRecorder } from './recorder'
 import { useContinuous, type ContinuousControl } from './use-continuous'
 import {
   DEFAULT_SESSION_ID,
@@ -468,7 +468,8 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
               const moved =
                 stored.devicePath !== resolved.devicePath || stored.width !== resolved.width || stored.height !== resolved.height ||
                 stored.id !== resolved.id || String(stored.displayId ?? '') !== String(resolved.displayId ?? '')
-              if (moved) {
+              // A Wayland placeholder must not replace the screen chosen under X11.
+              if (moved && (!api.wayland || !stored.devicePath)) {
                 api.log('captura', `${config.name}: referencia actualizada (${stored.id} -> ${resolved.id})`)
                 updateSessionRef(id, sourceRef(resolved)!)
               }
@@ -569,12 +570,15 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
             if (runtimes.current.get(id)?.recorder !== recorder) return
             disarmSession(id)
             const saved = settingsRef.current.sessions.find(s => s.id === id)
-            if (api.isDesktop && (saved?.autoArm || saved?.source?.type === 'screen')) desiredSessions.current.add(id)
+            // On Wayland this is the person ending the share; never ask again on our own.
+            if (api.isDesktop && !api.wayland && (saved?.autoArm || saved?.source?.type === 'screen')) desiredSessions.current.add(id)
           })
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err)
           if (cancelled()) return
           nativeOk.current = null
+          // Every attempt opens the desktop's dialog, so a cancelled one is final.
+          if (api.wayland) desiredSessions.current.delete(id)
           patchView(id, { status: 'idle', error: message, bufferedSeconds: 0, bufferedBytes: 0 })
           if (!background && !/permission|abort|not ?allowed/i.test(message)) {
             toast.error(t('toast.captureFailed', { error: message }))
@@ -738,7 +742,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
     const pressedAt = hotkey.pressedAt ?? Date.now()
     try {
       let sessionId = hotkey.sessionId ?? null
-      if (hotkey.pinned && hotkey.target) {
+      if (hotkey.pinned && hotkey.target && !api.wayland) {
         const target = hotkey.target
         const path = target.type === 'screen' ? target.devicePath?.toLowerCase() : null
         // An armed native session has already resolved its physical monitor.
@@ -804,6 +808,18 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
     }
   }, [api])
 
+  // Wayland screenshots come from the capture that is already running.
+  React.useEffect(() => {
+    if (!api?.wayland) return
+    return api.onFrameRequest(({ id, sessionId }) => {
+      const live = [...runtimes.current.values()].filter(rt => rt.stream)
+      const stream = (sessionId && runtimes.current.get(sessionId)?.stream) || live[0]?.stream
+      void (stream ? grabFrame(stream) : Promise.resolve(null))
+        .catch(error => { api.log('captura', `cuadro: ${String(error)}`); return null })
+        .then(png => api.sendFrame(id, png))
+    })
+  }, [api])
+
   // Screenshots run in the main process; here we only sound the shutter the
   // moment the key lands and report what happened.
   React.useEffect(() => {
@@ -845,7 +861,7 @@ export function ClipperProvider({ children }: { children: React.ReactNode }) {
         for (const [id, rt] of snapshot) {
           if (runtimes.current.get(id) !== rt) continue
           const canRestart = api.isDesktop && desiredSessions.current.has(id) && !savingSessions.current.has(id)
-          if (canRestart && rt.recorder?.stalled) {
+          if (canRestart && !api.wayland && rt.recorder?.stalled) {
             api.log('captura', 'Sin datos del grabador durante 12 s. Reconectando ' + id)
             rearmRef.current(id)
             continue

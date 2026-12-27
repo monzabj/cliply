@@ -8,7 +8,8 @@ let worker = null
 let bindings = new Map()
 
 function configure(hotkeys, onPress) {
-  if (process.platform !== 'win32') return
+  const linux = process.platform === 'linux'
+  if (!linux && process.platform !== 'win32') return
   const next = new Map()
   for (const hotkey of hotkeys) {
     const match = /^F([1-9]|1[0-9]|2[0-4])$/i.exec(hotkey.accelerator)
@@ -24,8 +25,8 @@ function configure(hotkeys, onPress) {
   stop()
   if (!next.size) return
   bindings = next
-  const executable = path.join(__dirname, 'input', 'ClipperHotkeys.exe').replace('app.asar', 'app.asar.unpacked')
-  const child = spawn(executable, [String(process.pid), ...[...next.keys()].map(String)], {
+  const executable = path.join(__dirname, 'input', linux ? 'ClipperInput' : 'ClipperHotkeys.exe').replace('app.asar', 'app.asar.unpacked')
+  const child = spawn(executable, [...(linux ? ['hotkeys'] : []), String(process.pid), ...[...next.keys()].map(String)], {
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe'],
   })

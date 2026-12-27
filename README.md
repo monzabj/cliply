@@ -4,6 +4,14 @@ Local, ad-free game clipping for PC. Keeps a rolling buffer of your screen or a 
 
 [Download Clipper for Windows](https://github.com/monzabj/cliply/releases/download/installer/Clipper-Installer.exe). This installer downloads and verifies the latest stable version from GitHub. The same file works for a new installation and can update an existing one.
 
+On Linux (x86_64), install or update with:
+
+```bash
+curl -fsSL https://github.com/monzabj/cliply/releases/download/installer/Clipper-Installer-Linux.sh | sh
+```
+
+See [Clipper on Linux](docs/linux.md) for X11 and Wayland differences.
+
 ## Windows releases
 
 The Windows installer ships the original Clipper interface. The [native Rust desktop](rust/README.md) is available as a portable ZIP on the same release. See the [release notes](rust/RELEASE.md). Both builds use the same library and prevent concurrent access to it.
@@ -33,11 +41,12 @@ pnpm electron:build      # current platform
 
 To release an app update, bump `version` in `package.json` and `rust/Cargo.toml`, update `rust/Cargo.lock` and push to `main`.
 [GitHub Actions](https://github.com/monzabj/cliply/actions/workflows/release.yml)
-tests the code, builds the Windows package and publishes the installer,
-blockmap and `latest.yml` under `vX.Y.Z`. Installed copies offer updates in
+tests the code, builds the Windows and Linux packages and publishes them with
+their update metadata under `vX.Y.Z`. Installed copies offer updates in
 Settings → Version.
 
-The reusable downloader is published separately under the `installer` tag.
+The reusable downloaders are published separately under the `installer` tag. The
+Linux one is `packaging/Clipper-Installer-Linux.sh`, uploaded as is.
 Build it with `pnpm build:online-installer` when its own code changes. Run
 `dist/Clipper-Installer.exe --verify-download` to test the real download and
 SHA-256 check without running setup.

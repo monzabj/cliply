@@ -48,6 +48,7 @@ let clipBuffersArmed=false
 function updateCaptureHelpers(){const armed=clipBuffersArmed||continuous.active();inputs.setArmed(clipBuffersArmed);appAudio.setArmed(armed)}
 if (process.env.CLIPPER_TEST_DATA) app.setPath('userData', process.env.CLIPPER_TEST_DATA)
 const { getForegroundWindow } = require('./foreground')
+const linux = require('./linux')
 
 const DEV_URL = process.env.ELECTRON_RENDERER_URL
 const isDev = Boolean(DEV_URL)
@@ -56,7 +57,7 @@ const isDev = Boolean(DEV_URL)
 // start): Windows Graphics Capture reads the screen on the GPU. Chromium's
 // default falls back to GDI whenever DXGI duplication fails — measured ~31 fps
 // against ~40 with WGC on a 60 fps setting.
-app.commandLine.appendSwitch('enable-features', 'WebRtcAllowWgcScreenCapturer,WebRtcAllowWgcWindowCapturer')
+app.commandLine.appendSwitch('enable-features', linux.isLinux ? 'GlobalShortcutsPortal' : 'WebRtcAllowWgcScreenCapturer,WebRtcAllowWgcWindowCapturer')
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -110,7 +111,7 @@ async function createWindow() {
     minHeight: 640,
     backgroundColor: '#15161a',
     title: 'Clipper',
-    icon: path.join(__dirname, '..', 'build', 'icon.ico'),
+    icon: path.join(__dirname, '..', 'build', linux.isLinux ? 'icon.png' : 'icon.ico'),
     autoHideMenuBar: true,
     show: !startHidden,
     webPreferences: {
@@ -154,6 +155,8 @@ function trayIcon(recording) {
   // Windows draws the tray at 16px; handing it the 32px asset keeps it sharp on
   // scaled displays without shipping a separate file per DPI.
   img.setTemplateImage(false)
+  // Linux panels choose their own size and scale the image themselves.
+  if (linux.isLinux) return img
   return img.resize({ width: 16, height: 16, quality: 'best' })
 }
 
@@ -328,6 +331,13 @@ const SYSTEM_APPS = [
   /^escritorio$/i,
   /^desktop window manager$/i,
   /^shell/i,
+  /^gnome-shell$/i,
+  /^plasmashell$/i,
+  /nautilus/i,
+  /^(org\.kde\.)?dolphin$/i,
+  /^(nemo|thunar|caja|pcmanfm(-qt)?)$/i,
+  /^(org\.kde\.)?konsole$/i,
+  /^(gnome-terminal|org\.gnome\.(terminal|console|ptyxis)|xterm|kitty|alacritty)/i,
   /^aplicacion/i,
   /^aplicaci\u00f3n/i,
 ]
@@ -441,11 +451,24 @@ function matchSource(sources, ref) {
   const match = identity.matchSourceIdentity(sources.map(s => toCaptureSource(s, false)), ref)
   return match ? sources.find(s => s.id === match.id) : null
 }
+async function spanish() { return trayLang(await store.getSettings()) === 'es' }
 async function resolveCaptureSource(ref) {
+  if (linux.isWayland) return linux.resolveWayland(ref, await spanish())
   monitorIdentities = await displayIdentity.read()
   const sources = await desktopCapturer.getSources({ thumbnailSize: { width: 0, height: 0 }, types: ref?.type === 'window' ? ['window'] : ['screen'] })
   const match = matchSource(sources, ref)
   return match ? toCaptureSource(match, false) : null
+}
+
+const frameRequests = new Map()
+function requestFrame(sessionId) {
+  return new Promise(resolve => {
+    const id = Math.random().toString(36).slice(2)
+    const finish = result => { clearTimeout(timer); frameRequests.delete(id); resolve(result) }
+    const timer = setTimeout(() => finish(null), 3000)
+    frameRequests.set(id, finish)
+    send('shot:frame-request', { id, sessionId: sessionId ?? null })
+  })
 }
 
 /**
@@ -453,7 +476,13 @@ async function resolveCaptureSource(ref) {
  * rather than the renderer so a screenshot works even while the window is
  * hidden in the tray, and never disturbs the rolling buffers.
  */
-async function captureStill(sessionSource) {
+async function captureStill(sessionSource, sessionId) {
+  if (linux.isWayland) {
+    // Reuse the picture already being recorded. Asking the desktop for a new
+    // one would open its sharing dialog on every screenshot.
+    const live = await requestFrame(sessionId)
+    if (live) return live
+  }
   const types = sessionSource && sessionSource.type === 'window' ? ['window'] : ['screen']
   const size =
     sessionSource && sessionSource.width && sessionSource.height
@@ -462,7 +491,7 @@ async function captureStill(sessionSource) {
 
   monitorIdentities = await displayIdentity.read()
   const sources = await desktopCapturer.getSources({ types, thumbnailSize: size })
-  const match = sessionSource ? matchSource(sources, sessionSource) : sources[0]
+  const match = sessionSource && !linux.isWayland ? matchSource(sources, sessionSource) : sources[0]
   const picked = match
   if (!picked || picked.thumbnail.isEmpty()) return null
   return { image: picked.thumbnail, name: picked.name }
@@ -476,7 +505,7 @@ async function takeScreenshot(action, sessionId, target = null) {
   const session =
     settings.sessions.find((x) => x.id === sessionId) || settings.sessions.find((x) => x.source) || settings.sessions[0]
 
-  const still = await captureStill(target || (session && session.source))
+  const still = await captureStill(target || (session && session.source), session && session.id)
   if (!still) {
     log.write('captura', 'no se pudo capturar: fuente no disponible')
     return { ok: false, reason: 'source' }
@@ -753,15 +782,20 @@ function setupDisplayMediaHandler() {
   session.defaultSession.setDisplayMediaRequestHandler(
     async (_request, callback) => {
       const types = selectedSource?.type === 'window' ? ['window'] : ['screen']
-      const sources = await desktopCapturer.getSources({ types, thumbnailSize: { width: 0, height: 0 } })
+      // On Wayland this opens the desktop's sharing dialog; cancelling rejects.
+      const sources = await desktopCapturer.getSources({ types, thumbnailSize: { width: 0, height: 0 } }).catch(() => [])
 
       // With a source chosen, capture that one or nothing at all. The old
       // behaviour fell back to sources[0] and silently recorded the wrong screen.
-      const match = selectedSource ? sources.find((s) => s.id === selectedSource.id) : sources[0]
-      if (!match) return callback({})
+      const match = selectedSource && !linux.isWayland ? sources.find((s) => s.id === selectedSource.id) : sources[0]
+      if (!match) {
+        // Electron cancels the request and also throws, because no video was given.
+        try { callback({}) } catch {}
+        return
+      }
 
-      // 'loopback' captures system audio (Windows). Other platforms fall back to no audio.
-      callback({ video: match, audio: process.platform === 'win32' ? 'loopback' : undefined })
+      // 'loopback' captures system audio on Windows, PulseAudio and PipeWire.
+      callback({ video: match, audio: ['win32', 'linux'].includes(process.platform) ? 'loopback' : undefined })
     },
     { useSystemPicker: false },
   )
@@ -776,6 +810,7 @@ let currentHotkeys = []
 let hotkeyCapture=false,hotkeyCaptureTimer=null
 let clipHotkeys=[],hotkeyGeneration=0
 let fullscreenBindings = []
+let shortcutsAvailable = null
 
 // Holding a key a fraction too long makes Windows auto-repeat it, and every
 // repeat used to save another, near-identical clip or screenshot.
@@ -822,6 +857,17 @@ async function registerHotkeys(hotkeys) {
   currentHotkeys=[...clipHotkeys,...(settings.continuousToggleKey?[{accelerator:settings.continuousToggleKey,action:'continuous-toggle'}]:[]),...(settings.continuousMarkerKey?[{accelerator:settings.continuousMarkerKey,action:'continuous-marker'}]:[])]
   if (hotkeyCapture || quitting) return { failed: [] }
 
+  if (linux.isWayland) {
+    shortcutsAvailable ??= await linux.shortcutsPortal()
+    if (generation !== hotkeyGeneration || hotkeyCapture || quitting) return { failed: [] }
+    if (shortcutsAvailable === false) {
+      // Games running through XWayland still reach the raw-event helper.
+      log.write('hotkey', 'El escritorio no ofrece atajos globales en Wayland')
+      fullscreenBindings = currentHotkeys.filter(key => key.accelerator)
+      syncFullscreenHotkeys()
+      return { failed: fullscreenBindings.map(key => key.accelerator) }
+    }
+  }
   const failed = []
   for (const hk of currentHotkeys) {
     if (!hk.accelerator) continue
@@ -855,6 +901,7 @@ function syncFullscreenHotkeys() {
 function watchHotkeys() {
   setInterval(() => {
     if (!currentHotkeys.length || hotkeyCapture || quitting) return
+    if (linux.isWayland && shortcutsAvailable === false) return syncFullscreenHotkeys()
     const lost = currentHotkeys.filter((h) => h.accelerator && !globalShortcut.isRegistered(h.accelerator))
     if (!lost.length) {
       syncFullscreenHotkeys()
@@ -867,7 +914,13 @@ function watchHotkeys() {
 
 function applyLoginItem(settings) {
   if (process.env.CLIPPER_TEST_DATA) return
-  if (process.platform === 'linux') return
+  if (linux.isLinux) {
+    // Only an installed copy has a stable path to start from.
+    if (!process.env.APPIMAGE) return
+    try { linux.applyAutostart(settings, process.env.APPIMAGE) }
+    catch (error) { log.write('inicio', `no se pudo configurar el arranque: ${error.message}`) }
+    return
+  }
   app.setLoginItemSettings({
     openAtLogin: Boolean(settings.launchOnStartup),
     openAsHidden: Boolean(settings.startMinimized),
@@ -897,7 +950,13 @@ function registerIpc() {
     return saved
   })
 
+  ipcMain.handle('shot:frame', (_e, id, png) => {
+    const image = png ? nativeImage.createFromBuffer(Buffer.from(png)) : null
+    frameRequests.get(id)?.(image && !image.isEmpty() ? { image, name: 'Wayland' } : null)
+  })
+
   ipcMain.handle('sources:list', async () => {
+    if (linux.isWayland) return linux.waylandSources(await spanish())
     monitorIdentities = await displayIdentity.read()
     const sources = await desktopCapturer.getSources({
       types: ['screen', 'window'],
@@ -939,7 +998,8 @@ function registerIpc() {
    * electron-updater throws rather than saying so.
    */
   function canUpdate() {
-    return app.isPackaged && !process.env.CLIPPER_TEST_DATA
+    // On Linux the updater replaces the AppImage file itself.
+    return app.isPackaged && !process.env.CLIPPER_TEST_DATA && (!linux.isLinux || Boolean(process.env.APPIMAGE))
   }
 
   ipcMain.handle('update:check', async () => {
@@ -1614,6 +1674,17 @@ function registerIpc() {
       const mixed=path.join(folder,clip.id+path.extname(clip.fileName));await ffmpeg.renderMix(full,clip.micFile?mediaPath(clip,clipsDir,clip.micFile):null,clip.mix,mixed,{apps:appLayers(clip,clipsDir)});full=mixed
     }
 
+    if (linux.isLinux) {
+      try {
+        const list = pathToFileURL(full).toString() + '\r\n'
+        await clipboard.write([new ClipboardItem({ 'text/uri-list': new Blob([list], { type: 'text/uri-list' }) })])
+        return true
+      } catch (err) {
+        log.write('clip', `copiar al portapapeles fallo: ${err.message}`)
+        clipboard.writeText(full)
+        return false
+      }
+    }
     if (process.platform !== 'win32') {
       clipboard.writeText(full)
       return true
@@ -1786,6 +1857,16 @@ function registerIpc() {
   })
 }
 
+/** Runs what `clipper --clip`, `--shot` or `--quit` asked the open copy to do. */
+async function runCommand({ action, seconds }) {
+  log.write('hotkey', `orden externa: ${action}`)
+  if (action === 'quit') { quitting = true; app.quit(); return }
+  const { hotkeys } = await store.getSettings()
+  const candidates = hotkeys.filter(key => key.action === action)
+  const key = candidates.find(item => item.isDefault) || candidates[0] || { action, durationSec: 30, sessionId: null }
+  dispatchHotkey({ ...key, accelerator: `--${action}`, ...(seconds ? { durationSec: seconds } : {}) })
+}
+
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
@@ -1798,11 +1879,15 @@ if (!gotLock) {
       log.write('inicio', 'segunda instancia con --hidden ignorada')
       return
     }
+    const command = linux.isLinux ? linux.commandFrom(argv) : null
+    if (command) { void runCommand(command); return }
     showWindow()
   })
+  // Closing Clipper with a command must not open it first.
+  if (linux.isLinux && linux.commandFrom(process.argv)?.action === 'quit') app.exit(0)
 
   app.whenReady().then(async () => {
-    if (process.platform === 'win32') {
+    if (process.platform === 'win32' || linux.isLinux) {
       try {
         const profile = app.getPath('userData')
         await fs.mkdir(profile, { recursive: true })

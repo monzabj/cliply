@@ -13,7 +13,7 @@ function loadRecorder(core) {
     setTimeout: (fn, delay) => { const timer = { fn, delay, active: true, unref() {} }; timers.push(timer); return timer },
     clearTimeout: timer => { if (timer) timer.active = false },
     setInterval: () => ({ unref() {} }), clearInterval() {},
-    require: name => name === './clipper_core.node' && core ? core : name === 'electron' ? { desktopCapturer: {} } : name === './log' ? { write() {} } : name === './ffmpeg' ? {} : require(name),
+    require: name => name === './clipper_core.node' && core ? core : name === 'electron' ? { desktopCapturer: {} } : name === './log' ? { write() {} } : name === './ffmpeg' ? {} : name === './linux' ? require('../electron/linux') : require(name),
   }
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../electron/native-recorder.js'), 'utf8'), context)
   return { ...context.module.exports, timers, advance(ms) { now += ms }, async next() { const timer = timers.find(t => t.active); assert.ok(timer); timer.active = false; timer.fn(); await new Promise(setImmediate) } }
@@ -103,12 +103,12 @@ test('repeated DXGI failures trigger fallback despite frames arriving after each
   assert.equal(ring.status().unstable, false)
   await ring.stop()
 })
-test('FFmpeg decodes a native clip saved while the monitor is reconnecting', { skip: process.platform !== 'win32' }, async t => {
+test('FFmpeg decodes a native clip saved while the monitor is reconnecting', { skip: !['win32', 'linux'].includes(process.platform) }, async t => {
   const ffmpeg = require('ffmpeg-static')
   const core = require('../electron/clipper_core.node')
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clipper-recovery-test-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
-  const run = args => execFileSync(ffmpeg, ['-hide_banner', '-v', 'error', ...args], { windowsHide: true })
+  const run = args => execFileSync(ffmpeg, ['-hide_banner', '-v', 'error', ...args], { env: require('../electron/linux').mediaEnv(), windowsHide: true })
   run([
     '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30:duration=8',
     '-c:v', 'libx264', '-threads', '2', '-preset', 'ultrafast', '-g', '15',

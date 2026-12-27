@@ -121,6 +121,9 @@ export function createWebAPI(): ClipperAPI {
   return {
     isDesktop: false,
     platform: 'web',
+    wayland: false,
+    onFrameRequest: () => () => {},
+    sendFrame: async () => {},
     continuousStatus:async()=>({status:'idle',markers:[]}),
     continuousPrepare:async()=>{throw Error('Continuous recording requires the desktop app')},
     continuousStarted:async()=>{throw Error('Desktop only')},continuousAppend:async()=>{},

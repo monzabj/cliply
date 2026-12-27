@@ -4,6 +4,7 @@ const path = require('node:path')
 const { Timeline, neutral, sliceTrack } = require('./timeline')
 const log = require('../log')
 const timeline = new Timeline()
+const SUPPORTED = ['win32', 'linux'].includes(process.platform)
 let app, store, enabled = false, armed = false, worker = null, error = null, ready = false
 let startedAt = null
 const settingsFile = () => path.join(app.getPath('userData'), 'input-settings.json')
@@ -14,7 +15,7 @@ async function write(file, data) {
   await fs.writeFile(tmp, JSON.stringify(data))
   await fs.rename(tmp, file)
 }
-function status() { return { enabled, armed, recording: ready && !!worker, error, supported: process.platform === 'win32' } }
+function status() { return { enabled, armed, recording: ready && !!worker, error, supported: SUPPORTED } }
 function stop() {
   const old = worker
   worker = null; ready = false; startedAt = null
@@ -25,10 +26,11 @@ function stop() {
 }
 function reconcile() {
   if (!enabled || !armed) { if (worker) stop(); return }
-  if (worker || process.platform !== 'win32') return
+  if (worker || !SUPPORTED) return
   error = null; ready = false
-  const executable = path.join(__dirname, 'InputWorker.exe').replace('app.asar', 'app.asar.unpacked')
-  const child = spawn(executable, [String(process.pid)], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+  const linux = process.platform === 'linux'
+  const executable = path.join(__dirname, linux ? 'ClipperInput' : 'InputWorker.exe').replace('app.asar', 'app.asar.unpacked')
+  const child = spawn(executable, [...(linux ? ['inputs'] : []), String(process.pid)], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
   worker = child
   let buffer = '', stderr = ''
   const fail = reason => {

@@ -14,7 +14,7 @@ function displayFor(source, displays) {
   return displays.find(d => d.id === displayIds.get(source.id)) ?? null
 }
 function read() {
-  if (process.platform !== 'win32') return []
+  if (process.platform !== 'win32' && process.platform !== 'linux') return []
   if (!cached?.length) cached = require('./clipper_core.node').monitors()
   return cached
 }
@@ -24,7 +24,7 @@ function forDisplay(display, monitors, screen) {
   const sized = monitors.filter(m => m.width === width && m.height === height)
   if (sized.length === 1) return sized[0]
   if (!sized.length) return null
-  const rect = process.platform === 'win32' ? screen.dipToScreenRect(null, display.bounds) : display.bounds
+  const rect = process.platform === 'win32' ? screen.dipToScreenRect(null, display.bounds) : display.nativeOrigin || display.bounds
   const positioned = sized.filter(m => m.x === rect.x && m.y === rect.y)
   return positioned.length === 1 ? positioned[0] : null
 }

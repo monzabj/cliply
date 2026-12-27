@@ -2,9 +2,11 @@ const { desktopCapturer } = require('electron')
 const { spawn, execFile } = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs/promises')
+const { readdirSync } = require('node:fs')
 const os = require('node:os')
 const log = require('./log')
 const ffmpeg = require('./ffmpeg')
+const linux = require('./linux')
 
 /**
  * Screen recording outside Chromium.
@@ -20,6 +22,10 @@ const ffmpeg = require('./ffmpeg')
  * MPEG-TS segments to a temp folder. A clip is the last few segments joined
  * byte for byte — one continuous encoder stream, so there are no seams and no
  * frames lost to restarting an encoder on every keypress.
+ *
+ * On Linux the same ring reads an X11 screen with x11grab. Wayland does not let
+ * programs read the screen directly, so there the desktop portal is used through
+ * Chromium instead.
  */
 
 const SEGMENT_SEC = 2
@@ -29,19 +35,19 @@ const KEYFRAME_SEC = 0.5
 const INTERRUPTIONS_WINDOW_MS = 45000
 const INTERRUPTIONS_BEFORE_FALLBACK = 3
 
-const RING_ROOT = path.join(process.env.CLIPPER_TEST_DATA || os.tmpdir(), 'clipper-ring')
+const RING_ROOT = path.join(process.env.CLIPPER_TEST_DATA || (linux.isLinux ? linux.cacheDir() : os.tmpdir()), 'clipper-ring')
 async function removeRingDir(dir) {
   const absolute = path.resolve(dir)
   if (!absolute.startsWith(path.resolve(RING_ROOT) + path.sep)) throw new Error('directorio de captura inválido')
   await fs.rm(absolute, { recursive: true, force: true })
 }
 
-function runCapture(args, timeout = 15000) {
+function runCapture(args, timeout = 15000, binary = ffmpeg.binary()) {
   return new Promise((resolve) => {
     execFile(
-      ffmpeg.binary(),
+      binary,
       ['-hide_banner', ...args],
-      { windowsHide: true, timeout, maxBuffer: 8 * 1024 * 1024, encoding: 'buffer' },
+      { env: binary === ffmpeg.binary() ? linux.mediaEnv() : linux.hostEnv(), windowsHide: true, timeout, maxBuffer: 8 * 1024 * 1024, encoding: 'buffer' },
       (err, stdout, stderr) => resolve({ ok: !err, stdout, stderr: String(stderr || '') }),
     )
   })
@@ -58,9 +64,9 @@ async function listOutputs() {
   if (outputsCache) return outputsCache
   const found = require('./clipper_core.node').monitors()
     .filter(m => Number.isInteger(m.outputIdx))
-    .map(m => ({ idx: m.outputIdx, width: m.width, height: m.height, devicePath: m.devicePath }))
+    .map(m => ({ idx: m.outputIdx, width: m.width, height: m.height, devicePath: m.devicePath, x: m.x, y: m.y }))
   // Keep probing as a fallback for drivers that do not expose an HMONITOR.
-  if (!found.length) for (let idx = 0; idx < 8; idx++) {
+  if (!found.length && !linux.isLinux) for (let idx = 0; idx < 8; idx++) {
     const r = await runCapture(
       ['-loglevel', 'verbose', '-f', 'lavfi', '-i', `ddagrab=output_idx=${idx}:framerate=1`, '-frames:v', '1', '-f', 'null', '-'],
       10000,
@@ -70,7 +76,7 @@ async function listOutputs() {
     found.push({ idx, width: Number(m[2]), height: Number(m[3]) })
   }
   if (found.length) outputsCache = found
-  log.write('nativo', `salidas DXGI: ${found.map((o) => `#${o.idx} ${o.width}x${o.height}`).join(', ') || 'ninguna'}`)
+  log.write('nativo', `salidas ${linux.isLinux ? 'X11' : 'DXGI'}: ${found.map((o) => `#${o.idx} ${o.width}x${o.height}`).join(', ') || 'ninguna'}`)
   return found
 }
 
@@ -79,11 +85,22 @@ function invalidateOutputs() {
   mapCache.clear()
 }
 
+/** ffmpeg input that reads one output at a fixed rate. */
+async function screenInput(idx, fps) {
+  if (!linux.isLinux) return ['-f', 'lavfi', '-i', `ddagrab=output_idx=${idx}:framerate=${fps}:draw_mouse=1`]
+  const output = (await listOutputs()).find(o => o.idx === idx)
+  if (!output) throw new Error('la pantalla ya no está conectada')
+  // H.264 needs even dimensions.
+  const size = `${output.width & ~1}x${output.height & ~1}`
+  return ['-thread_queue_size', '64', '-f', 'x11grab', '-framerate', String(fps), '-draw_mouse', '1', '-video_size', size,
+    '-grab_x', String(output.x), '-grab_y', String(output.y), '-i', process.env.DISPLAY || ':0']
+}
+
 /** Tiny grayscale fingerprint of what an output is showing right now. */
 async function outputFingerprint(idx) {
   const r = await runCapture([
-    '-loglevel', 'error', '-f', 'lavfi', '-i', `ddagrab=output_idx=${idx}:framerate=5`,
-    '-frames:v', '1', '-vf', 'hwdownload,format=bgra,scale=32:18,format=gray', '-f', 'rawvideo', '-',
+    '-loglevel', 'error', ...(await screenInput(idx, 5)),
+    '-frames:v', '1', '-vf', (linux.isLinux ? '' : 'hwdownload,format=bgra,') + 'scale=32:18,format=gray', '-f', 'rawvideo', '-',
   ])
   return r.ok ? r.stdout : null
 }
@@ -177,17 +194,41 @@ const ENCODERS = [
   },
 ]
 
+/**
+ * The bundled Linux ffmpeg is a static build without GPU drivers. When the
+ * distribution's own ffmpeg can use the GPU it takes over the recording;
+ * everything else keeps using the bundled one.
+ */
+function linuxEncoders() {
+  const system = linux.findProgram('ffmpeg')
+  const list = []
+  if (system) {
+    list.push({ ...ENCODERS[0], binary: system })
+    let nodes = []
+    try { nodes = readdirSync('/dev/dri').filter(name => name.startsWith('renderD')).sort() } catch {}
+    for (const node of nodes) list.push({
+      name: 'h264_vaapi', label: 'H.264 · VAAPI', binary: system,
+      input: ['-vaapi_device', `/dev/dri/${node}`], filter: 'format=nv12,hwupload',
+      args: (b, g) => ['-c:v', 'h264_vaapi', '-profile:v', 'high', '-b:v', b, '-maxrate', b, '-g', g, '-bf', '0'],
+    })
+  }
+  const cpu = ENCODERS.find(enc => enc.name === 'libx264')
+  list.push({ ...cpu, filter: undefined })
+  return list
+}
+
 let encoderCache = null
 
 /** First encoder that actually takes frames from ddagrab on this machine. */
 async function pickEncoder() {
   if (encoderCache) return encoderCache
-  for (const enc of ENCODERS) {
+  const first = linux.isLinux ? (await listOutputs())[0]?.idx ?? 0 : 0
+  for (const enc of linux.isLinux ? linuxEncoders() : ENCODERS) {
     const r = await runCapture([
-      '-loglevel', 'error', '-f', 'lavfi', '-i', 'ddagrab=output_idx=0:framerate=30',
+      '-loglevel', 'error', ...(enc.input || []), ...(await screenInput(first, 30)),
       ...(enc.filter ? ['-vf', enc.filter] : []),
       '-frames:v', '5', ...enc.args('4M', '30'), '-f', 'null', '-',
-    ])
+    ], 15000, enc.binary)
     if (r.ok) {
       encoderCache = enc
       log.write('nativo', `encoder: ${enc.name}`)
@@ -195,7 +236,7 @@ async function pickEncoder() {
     }
   }
   encoderCache = false
-  log.write('nativo', 'ningún encoder funcionó con ddagrab; queda la captura de Chromium')
+  log.write('nativo', 'ningún encoder funcionó con la captura nativa; queda la captura de Chromium')
   return false
 }
 
@@ -346,18 +387,21 @@ class Ring {
     const g = String(Math.round(fps * KEYFRAME_SEC))
     const args = [
       '-hide_banner', '-loglevel', 'error', '-nostats', '-progress', 'pipe:1', '-stats_period', '0.25',
-      '-f', 'lavfi', '-i', `ddagrab=output_idx=${outputIdx}:framerate=${fps}:draw_mouse=1`,
-      ...(encoder.filter ? ['-vf', encoder.filter] : []),
+      ...(encoder.input || []), ...(await screenInput(outputIdx, fps)),
+      // x11grab skips ticks under load; the fps filter keeps the keyframe grid exact.
+      ...(encoder.filter || linux.isLinux ? ['-vf', [linux.isLinux && `fps=${fps}`, encoder.filter].filter(Boolean).join(',')] : []),
       ...encoder.args(b, g),
       '-force_key_frames', `expr:gte(t,n_forced*${KEYFRAME_SEC})`,
       '-flush_packets', '1',
       '-f', 'segment', '-segment_time', String(SEGMENT_SEC), '-segment_format', 'mpegts',
+      // Without this a quiet picture stays in ffmpeg's buffer and misses the clip.
+      ...(linux.isLinux ? ['-segment_format_options', 'flush_packets=1'] : []),
       '-segment_wrap', String(this.wrap), '-segment_list', path.join(this.dir, 'list.csv'),
       '-segment_list_type', 'csv', '-segment_list_size', String(this.wrap), '-reset_timestamps', '0',
       path.join(this.dir, 'seg%03d.ts'),
     ]
 
-    const proc = spawn(ffmpeg.binary(), args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+    const proc = spawn(encoder.binary || ffmpeg.binary(), args, { env: encoder.binary ? linux.hostEnv() : linux.mediaEnv(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
     this.proc = proc
     let err = ''
     let buf = ''
@@ -486,7 +530,8 @@ class Ring {
 // --- public --------------------------------------------------------------------
 
 async function available() {
-  if (process.platform !== 'win32') return false
+  if (process.platform !== 'win32' && !linux.isLinux) return false
+  if (linux.isWayland) return false
   // Escape hatch for diagnosing: forces the Chromium capture path.
   if (process.env.CLIPPER_NO_NATIVE === '1') return false
   const outputs = await listOutputs().catch(() => [])
@@ -499,7 +544,7 @@ async function start(sessionId, { displayId, width, height, fps, bitrateMbps, ma
   const encoder = await pickEncoder()
   if (!encoder) throw new Error('sin encoder')
   const outputIdx = await outputForDisplay(displayId, width, height, sourceRef?.devicePath)
-  if (outputIdx === null) throw new Error(`no encontré la salida DXGI de ${width}x${height}`)
+  if (outputIdx === null) throw new Error(`no encontré la pantalla de ${width}x${height}`)
   const ring = new Ring(sessionId, { outputIdx, displayId, width, height, sourceRef, fps, bitrateMbps, maxSeconds, encoder })
   rings.set(sessionId, ring)
   try {

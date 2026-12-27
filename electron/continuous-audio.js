@@ -1,6 +1,7 @@
 const {spawn}=require('node:child_process')
 const path=require('node:path'),os=require('node:os')
 const {createHash}=require('node:crypto')
+const {mediaEnv}=require('./linux')
 // One encoder per audible application. Silence is supplied on its recording
 // clock, not buffered for the whole recording. Output survives a process crash.
 class AudioArchive {
@@ -11,7 +12,7 @@ class AudioArchive {
     if(!track){
       if(this.tracks.size>=8){this.problem('Se alcanzó el límite de 8 pistas de aplicación para esta grabación.');return}
       const file=`app-${createHash('sha256').update(key).digest('hex').slice(0,12)}.m4a`,first=Math.max(this.start,info.startWall)
-      const child=spawn(this.ffmpeg.binary(),['-hide_banner','-loglevel','error','-y','-f','s16le','-ar','48000','-ac','2','-i','pipe:0','-c:a','aac','-b:a','128k','-threads','1','-movflags','frag_keyframe+empty_moov',path.join(this.folder,file)],{windowsHide:true,stdio:['pipe','ignore','pipe']})
+      const child=spawn(this.ffmpeg.binary(),['-hide_banner','-loglevel','error','-y','-f','s16le','-ar','48000','-ac','2','-i','pipe:0','-c:a','aac','-b:a','128k','-threads','1','-movflags','frag_keyframe+empty_moov',path.join(this.folder,file)],{env:mediaEnv(),windowsHide:true,stdio:['pipe','ignore','pipe']})
       track={id:createHash('sha256').update(key).digest('hex').slice(0,12),name:info.name,exe:info.exe,file,startWall:first,child,cursor:0,queued:0,chain:Promise.resolve(),error:null}
       this.tracks.set(key,track)
       child.stdin.on('error',e=>{track.error=e.message})

@@ -21,6 +21,9 @@ export function createDesktopAPI(bridge: DesktopBridge): ClipperAPI {
   return {
     isDesktop: true,
     platform: bridge.platform,
+    wayland: Boolean(bridge.wayland),
+    onFrameRequest: cb => bridge.on('shot:frame-request', request => cb(request as { id: string; sessionId: string | null })),
+    sendFrame: (id, png) => bridge.invoke<void>('shot:frame', id, png),
     continuousStatus:()=>bridge.invoke<ContinuousState>('continuous:status'),
     continuousPrepare:(o:ContinuousOptions)=>bridge.invoke<ContinuousState>('continuous:prepare',o),
     continuousStarted:(id,wall,mic)=>bridge.invoke<ContinuousState>('continuous:started',id,wall,mic),

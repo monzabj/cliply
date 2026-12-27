@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { dictionaries, en, type DictKey } from './dictionaries'
+import { platformText, type TextPlatform } from './linux'
 import type { Language } from '@/lib/clipper/types'
 
 export type ResolvedLanguage = 'en' | 'es'
@@ -20,9 +21,9 @@ function interpolate(template: string, vars?: Record<string, string | number>) {
   return template.replace(/\{(\w+)\}/g, (match, name) => (name in vars ? String(vars[name]) : match))
 }
 
-export function createT(lang: ResolvedLanguage): TFunction {
+export function createT(lang: ResolvedLanguage, platform: TextPlatform = null): TFunction {
   const dict = dictionaries[lang] ?? en
-  return (key, vars) => interpolate(dict[key] ?? en[key] ?? key, vars)
+  return (key, vars) => interpolate(platformText(lang, platform, key) ?? dict[key] ?? en[key] ?? key, vars)
 }
 
 interface I18nValue {
@@ -39,11 +40,15 @@ export function I18nProvider({ language, children }: { language: Language; child
     language === 'auto' ? 'en' : (language as ResolvedLanguage),
   )
 
+  const [platform, setPlatform] = React.useState<TextPlatform>(null)
+
   React.useEffect(() => {
     setLang(resolveLanguage(language))
+    const bridge = window.clipper
+    setPlatform(bridge?.wayland ? 'wayland' : bridge?.platform === 'linux' ? 'linux' : null)
   }, [language])
 
-  const value = React.useMemo<I18nValue>(() => ({ lang, t: createT(lang) }), [lang])
+  const value = React.useMemo<I18nValue>(() => ({ lang, t: createT(lang, platform) }), [lang, platform])
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>
 }

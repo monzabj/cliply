@@ -426,3 +426,25 @@ export class AudioRing {
     }
   }
 }
+
+/** PNG of the current picture of a live capture, at its native size. */
+export async function grabFrame(stream: MediaStream): Promise<ArrayBuffer> {
+  const video = document.createElement('video')
+  video.muted = true
+  // A clone, so releasing it never touches the recording.
+  const copy = new MediaStream(stream.getVideoTracks().map((track) => track.clone()))
+  video.srcObject = copy
+  try {
+    await video.play()
+    const canvas = document.createElement('canvas')
+    canvas.width = video.videoWidth
+    canvas.height = video.videoHeight
+    canvas.getContext('2d')!.drawImage(video, 0, 0)
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+    if (!blob) throw new Error('sin imagen')
+    return await blob.arrayBuffer()
+  } finally {
+    video.srcObject = null
+    copy.getTracks().forEach((track) => track.stop())
+  }
+}

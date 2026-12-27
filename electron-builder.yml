@@ -5,6 +5,7 @@ directories:
 files:
   - electron/**
   - build/icon.ico
+  - build/icon.png
   - out/**
   - public/tray-idle-16.png
   - public/tray-idle-32.png
@@ -16,6 +17,7 @@ asarUnpack:
   - node_modules/ffmpeg-static/**
   - electron/input/InputWorker.exe
   - electron/input/ClipperHotkeys.exe
+  - electron/input/ClipperInput
   - electron/audio/AudioWorker.exe
 win:
   icon: build/icon.ico
@@ -40,5 +42,21 @@ publish:
 mac:
   target: dmg
   category: public.app-category.video
+toolsets:
+  # Runtime with libfuse built in: current distributions no longer ship libfuse2.
+  appimage: 1.0.3
 linux:
-  target: AppImage
+  icon: build/icon.png
+  executableName: clipper
+  category: AudioVideo
+  synopsis: Clips de tus partidas, sin cuentas ni subidas
+  target:
+    - target: AppImage
+      arch: [x64]
+  desktop:
+    entry:
+      Name: Clipper
+      StartupWMClass: clipper
+appImage:
+  # The online installer looks for this exact name.
+  artifactName: Clipper-${version}-linux-x86_64.${ext}

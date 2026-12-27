@@ -7,29 +7,37 @@ let app,store,ffmpeg,settings={},armed=false,worker=null,readyAt=null,lastError=
 let timeline=new AudioTimeline()
 const subscribers=new Set()
 const subscribe=listener=>{subscribers.add(listener);return()=>subscribers.delete(listener)}
-const supported=()=>process.platform==='win32'&&Number(os.release().split('.')[2])>=20348
+const linux=process.platform==='linux'?require('./linux-worker'):null
+const supported=()=>linux?linux.supported():process.platform==='win32'&&Number(os.release().split('.')[2])>=20348
 const wanted=()=>supported()&&armed&&settings.captureSystemAudio&&settings.captureAppAudio
 function status(){return {enabled:!!settings.captureAppAudio,recording:!!worker&&readyAt!==null,supported:supported(),error:lastError,bufferedBytes:timeline.bytes,applications:timeline.tracks.size}}
 function stop(){clearTimeout(retry);retry=null;const old=worker;worker=null;readyAt=null;if(old)old.kill()}
+function receive(info,pcm){
+  for(const listener of subscribers){try{listener(info,pcm)}catch(e){log.write('audio-apps',e.message)}}
+  if(info.type==='ready')readyAt=Date.now()
+  if(info.type==='pcm')timeline.push(info,pcm)
+  if(info.type==='coverage-gap')timeline.problem(info.end,`${info.name}: la pista se inició durante el clip.`,info.start)
+  if(['error','fatal','discovery-error'].includes(info.type)){lastError=`${info.name||'Audio'}: ${info.error}`;timeline.problem(Date.now(),lastError);log.write('audio-apps',lastError)}
+}
+function failed(child,message){if(worker!==child)return;lastError=message;timeline.problem(Date.now(),message);for(const listener of subscribers)listener({type:'error',error:message},Buffer.alloc(0));stop();if(wanted())retry=setTimeout(()=>{retry=null;reconcile()},10000)}
 function reconcile(){
   if(!wanted()){stop();timeline=new AudioTimeline(timeline.retainMs);lastError=null;return}
   if(worker||retry)return
+  if(linux){
+    let child
+    child=worker=new linux.LinuxAudioWorker((info,pcm)=>{if(worker===child||!child)receive(info,pcm)})
+    readyAt=null;lastError=null
+    child.on('error',e=>failed(child,e.message))
+    return
+  }
   const file=path.join(__dirname,'AudioWorker.exe').replace('app.asar','app.asar.unpacked')
   const args=[String(process.pid)]
   if(process.env.CLIPPER_TEST_DATA&&process.env.CLIPPER_AUDIO_TEST_PIDS)args.push(process.env.CLIPPER_AUDIO_TEST_PIDS)
   const child=spawn(file,args,{windowsHide:true,stdio:['ignore','pipe','pipe']});worker=child;readyAt=null;lastError=null
-  const decoder=new Decoder((info,pcm)=>{
-    if(worker!==child)return
-    for(const listener of subscribers){try{listener(info,pcm)}catch(e){log.write('audio-apps',e.message)}}
-    if(info.type==='ready')readyAt=Date.now()
-    if(info.type==='pcm')timeline.push(info,pcm)
-    if(info.type==='coverage-gap')timeline.problem(info.end,`${info.name}: la pista se inició durante el clip.`,info.start)
-    if(['error','fatal','discovery-error'].includes(info.type)){lastError=`${info.name||'Audio'}: ${info.error}`;timeline.problem(Date.now(),lastError);log.write('audio-apps',lastError)}
-  })
-  const failed=message=>{if(worker!==child)return;lastError=message;timeline.problem(Date.now(),message);for(const listener of subscribers)listener({type:'error',error:message},Buffer.alloc(0));stop();if(wanted())retry=setTimeout(()=>{retry=null;reconcile()},10000)}
-  child.stdout.on('data',data=>{try{decoder.push(data)}catch(e){failed(e.message)}})
+  const decoder=new Decoder((info,pcm)=>{if(worker===child)receive(info,pcm)})
+  child.stdout.on('data',data=>{try{decoder.push(data)}catch(e){failed(child,e.message)}})
   child.stderr.on('data',data=>log.write('audio-apps',String(data).slice(-1000)))
-  child.on('error',e=>failed(e.message));child.on('exit',code=>failed(`Se detuvo la captura por aplicación (${code}).`))
+  child.on('error',e=>failed(child,e.message));child.on('exit',code=>failed(child,`Se detuvo la captura por aplicación (${code}).`))
   try{os.setPriority(child.pid,os.constants.priority.PRIORITY_BELOW_NORMAL)}catch{}
 }
 function configure(value){if(settings.captureAppAudio&&(!value.captureAppAudio||!value.captureSystemAudio))for(const listener of subscribers){try{listener({type:'error',error:'Se desactivó la captura de audio por aplicación durante la grabación.'},Buffer.alloc(0))}catch{}}settings=value;timeline.retainMs=(Math.min(300,Math.max(30,...(settings.hotkeys||[]).map(h=>Number(h.durationSec)||0)))+10)*1000;reconcile()}

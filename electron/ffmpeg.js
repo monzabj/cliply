@@ -4,6 +4,7 @@ const path = require('node:path')
 const fs = require('node:fs/promises')
 const os = require('node:os')
 const {mixPlan}=require('./audio/mix')
+const { mediaEnv } = require('./linux')
 
 function binary() {
   // ffmpeg-static ships a platform binary; electron-builder unpacks it from the asar.
@@ -13,7 +14,7 @@ function binary() {
 
 function run(args) {
   return new Promise((resolve, reject) => {
-    execFile(binary(), ['-hide_banner', '-loglevel', 'error', ...args], { maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (err, _out, stderr) => {
+    execFile(binary(), ['-hide_banner', '-loglevel', 'error', ...args], { env: mediaEnv(), maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (err, _out, stderr) => {
       if (err) reject(new Error(stderr || err.message))
       else resolve()
     })
@@ -116,7 +117,7 @@ async function concatAudio(parts, trimStartSec, outPath, inputExt = 'webm') {
 /** Exact encoded duration in seconds, or null if ffmpeg cannot tell. */
 function probeDuration(input) {
   return new Promise((resolve) => {
-    execFile(binary(), ['-hide_banner', '-i', input], { maxBuffer: 8 * 1024 * 1024 }, (_err, _out, stderr) => {
+    execFile(binary(), ['-hide_banner', '-i', input], { env: mediaEnv(), maxBuffer: 8 * 1024 * 1024 }, (_err, _out, stderr) => {
       const m = /Duration:\s*(\d+):(\d+):(\d+\.\d+)/.exec(String(stderr || ''))
       if (!m) return resolve(null)
       resolve(Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]))
@@ -145,7 +146,7 @@ async function alignAudioToVideo(videoPath, audioPath) {
 const isDefaultMix = (mix) =>
   !mix || (mix.game === 1 && mix.mic === 1 && !mix.gameMuted && !mix.micMuted && Object.values(mix.apps||{}).every(a=>a.volume===1&&!a.muted))
 
-function hasAudio(input){return new Promise(resolve=>execFile(binary(),['-hide_banner','-i',input],{windowsHide:true,maxBuffer:1024*1024},(_e,_o,stderr)=>resolve(/Audio:/.test(String(stderr))))) }
+function hasAudio(input){return new Promise(resolve=>execFile(binary(),['-hide_banner','-i',input],{ env: mediaEnv(), windowsHide:true,maxBuffer:1024*1024},(_e,_o,stderr)=>resolve(/Audio:/.test(String(stderr))))) }
 
 async function encodePcm(pcm,outPath){
   await withTempDir(async dir=>{const raw=path.join(dir,'audio.pcm');await fs.writeFile(raw,pcm);await runLow(['-y','-f','s16le','-ar','48000','-ac','2','-i',raw,'-c:a','aac','-b:a','128k','-threads','1',outPath])})
@@ -248,7 +249,7 @@ async function filmstrip(input, outPath, durationSec, frames = 14, height = 72) 
 /** Pixel size of a video or image, or null when ffmpeg cannot tell. */
 function probeSize(input) {
   return new Promise((resolve) => {
-    execFile(binary(), ['-hide_banner', '-i', input], { maxBuffer: 8 * 1024 * 1024 }, (_err, _out, stderr) => {
+    execFile(binary(), ['-hide_banner', '-i', input], { env: mediaEnv(), maxBuffer: 8 * 1024 * 1024 }, (_err, _out, stderr) => {
       const m = /,\s(\d{2,5})x(\d{2,5})[\s,]/.exec(String(stderr || ''))
       resolve(m ? { width: Number(m[1]), height: Number(m[2]) } : null)
     })
@@ -272,7 +273,7 @@ function runLow(args) {
     const child = execFile(
       binary(),
       ['-hide_banner', '-loglevel', 'error', ...args],
-      { maxBuffer: 16 * 1024 * 1024, windowsHide: true },
+      { env: mediaEnv(), maxBuffer: 16 * 1024 * 1024, windowsHide: true },
       (err, _out, stderr) => {
         if (err) reject(new Error(stderr || err.message))
         else resolve()

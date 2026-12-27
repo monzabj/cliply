@@ -1,4 +1,8 @@
 mod audio;
+#[cfg(windows)]
+mod desktop;
+#[cfg(target_os = "linux")]
+#[path = "desktop_linux.rs"]
 mod desktop;
 mod ring;
 use napi_derive::napi;

@@ -40,6 +40,10 @@ export interface ClipBatchResult {
 export interface ClipperAPI {
   readonly isDesktop: boolean
   readonly platform: string
+  /** The desktop's own dialog picks what to capture, once per capture. */
+  readonly wayland: boolean
+  onFrameRequest(cb: (request: { id: string; sessionId: string | null }) => void): () => void
+  sendFrame(id: string, png: ArrayBuffer | null): Promise<void>
   continuousStatus(): Promise<ContinuousState>
   continuousPrepare(options: ContinuousOptions): Promise<ContinuousState>
   continuousStarted(id: string, wall: number, micWall?: number): Promise<ContinuousState>
@@ -165,6 +169,7 @@ export interface ClipperAPI {
 /** Shape exposed on `window.clipper` by the Electron preload script. */
 export interface DesktopBridge {
   platform: string
+  wayland?: boolean
   invoke<T = unknown>(channel: string, ...args: unknown[]): Promise<T>
   on(channel: string, cb: (...args: unknown[]) => void): () => void
 }
