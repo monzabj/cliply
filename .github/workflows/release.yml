@@ -255,6 +255,18 @@ jobs:
             gh release upload "v$VERSION" "dist/$file" --clobber
             gh release upload "v$VERSION" dist/latest-linux.yml
           fi
+          # Clipper 2.4.5 only looks at the release marked as latest, which stays on
+          # the Windows version. Its Linux metadata points to this package instead.
+          if [ "$WINDOWS" = false ]; then
+            latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+            mkdir -p published current pointer
+            gh release download "v$VERSION" --pattern latest-linux.yml --dir published
+            sed -E "s#^( *- url: |path: )(Clipper-)#\1../v$VERSION/\2#" published/latest-linux.yml > pointer/latest-linux.yml
+            gh release download "$latest" --pattern latest-linux.yml --dir current || true
+            if ! cmp -s pointer/latest-linux.yml current/latest-linux.yml; then
+              gh release upload "$latest" pointer/latest-linux.yml --clobber
+            fi
+          fi
           # Stable download URL; replaced only when the script itself changed.
           script=Clipper-Installer-Linux.sh
           digest="sha256:$(sha256sum "dist/$script" | cut -d' ' -f1)"
